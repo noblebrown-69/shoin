@@ -57,6 +57,13 @@
 #include <QList>
 #include <QPlainTextEdit>
 #include <QStackedWidget>
+#include <QDialog>
+#include <QCheckBox>
+#include <QSpinBox>
+#include <QDialogButtonBox>
+#include <QTextDocument>
+#include <QTextCursor>
+#include <QGridLayout>
 #include <QSyntaxHighlighter>
 #include <QTextCharFormat>
 #include <QTextDocument>
@@ -606,6 +613,22 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
     editMenu->addSeparator();
     editMenu->addAction(m_pageBreakAction);
     editMenu->addAction(m_checklistAction);
+    editMenu->addSeparator();
+    editMenu->addAction(m_findAction);
+    editMenu->addAction(m_replaceAction);
+
+    QMenu *styleMenu = m_menuBar->addMenu("&Style");
+    for (QAction *a : m_styleActions)
+        styleMenu->addAction(a);
+
+    QMenu *tableMenu = m_menuBar->addMenu("T&able");
+    tableMenu->addAction(m_insertTableAction);
+    tableMenu->addSeparator();
+    for (int i = 0; i < m_tableOpActions.size(); ++i) {
+        if (i == 4 || i == 6)
+            tableMenu->addSeparator();
+        tableMenu->addAction(m_tableOpActions.at(i));
+    }
 
     QMenu *themeMenu = m_menuBar->addMenu("&Theme");
     m_themeGroup = new QActionGroup(this);
@@ -924,7 +947,8 @@ QString ShoinFrame::getRealAppDir() {
 }
 
 void ShoinFrame::createDocsFolder() {
-    m_docsDir = getRealAppDir() + "/Docs";
+    const QString docsOverride = qEnvironmentVariable("SHOIN_DOCS_DIR");
+    m_docsDir = docsOverride.isEmpty() ? getRealAppDir() + "/Docs" : docsOverride;
     QDir().mkpath(m_docsDir);
     QDir().mkpath(m_docsDir + "/Articles");
     QDir().mkpath(m_docsDir + "/Journal");
@@ -1049,6 +1073,50 @@ void ShoinFrame::createActions() {
     m_pageBreakAction = new QAction("Insert Page &Break", this);
     connect(m_pageBreakAction, &QAction::triggered, this, &ShoinFrame::onInsertPageBreak);
 
+    m_findAction = new QAction("&Find...", this);
+    m_findAction->setShortcut(QKeySequence::Find);
+    m_findAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(m_findAction, &QAction::triggered, this, [this]() { showFindReplace(false); });
+    addAction(m_findAction);
+
+    m_replaceAction = new QAction("&Replace...", this);
+    m_replaceAction->setShortcut(QKeySequence("Ctrl+H"));
+    m_replaceAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(m_replaceAction, &QAction::triggered, this, [this]() { showFindReplace(true); });
+    addAction(m_replaceAction);
+
+    const QList<QPair<QString, QString>> styles = {
+        {QStringLiteral("&Normal"), QStringLiteral("p")},
+        {QStringLiteral("Heading &1"), QStringLiteral("h1")},
+        {QStringLiteral("Heading &2"), QStringLiteral("h2")},
+        {QStringLiteral("Heading &3"), QStringLiteral("h3")}};
+    for (int i = 0; i < styles.size(); ++i) {
+        QAction *a = new QAction(styles.at(i).first, this);
+        a->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+%1").arg(i)));
+        const QString tag = styles.at(i).second;
+        connect(a, &QAction::triggered, this, [this, tag]() { applyParagraphStyle(tag); });
+        addAction(a);
+        m_styleActions << a;
+    }
+
+    m_insertTableAction = new QAction("&Insert Table...", this);
+    connect(m_insertTableAction, &QAction::triggered, this, &ShoinFrame::onInsertTable);
+    const QList<QPair<QString, QString>> ops = {
+        {QStringLiteral("Add Row &Above"), QStringLiteral("addRowAbove")},
+        {QStringLiteral("Add Row &Below"), QStringLiteral("addRowBelow")},
+        {QStringLiteral("Add Column &Left"), QStringLiteral("addColLeft")},
+        {QStringLiteral("Add Column &Right"), QStringLiteral("addColRight")},
+        {QStringLiteral("Delete Ro&w"), QStringLiteral("deleteRow")},
+        {QStringLiteral("Delete Colu&mn"), QStringLiteral("deleteCol")},
+        {QStringLiteral("&Delete Table"), QStringLiteral("deleteTable")}};
+    for (const auto &op : ops) {
+        QAction *a = new QAction(op.first, this);
+        const QString code = op.second;
+        const QString label = op.first;
+        connect(a, &QAction::triggered, this, [this, code, label]() { runTableOp(code, label); });
+        m_tableOpActions << a;
+    }
+
     m_newFolderAction = new QAction("New Folder", this);
     connect(m_newFolderAction, &QAction::triggered, this, &ShoinFrame::onNewFolder);
 
@@ -1075,11 +1143,11 @@ void ShoinFrame::onAutoSave() {
         if (!hasNamedDocument())
             return;
         const QString dest = autosaveSidecarPath() + QStringLiteral(".md.txt");
-        QFile f(dest);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-            f.write(m_mdEdit->toPlainText().toUtf8());
+        QString err;
+        if (DocumentIo::writeTextAtomic(dest, m_mdEdit->toPlainText().toUtf8(), &err))
             m_statusBar->showMessage("Auto-saved");
-        }
+        else
+            m_statusBar->showMessage("Autosave failed: " + err);
         return;
     }
     if (!m_editor || !m_editor->isDirty())
@@ -2171,8 +2239,12 @@ void ShoinFrame::setFormatActionsEnabled(bool on)
     const QList<QAction *> acts = {
         m_boldAction, m_italicAction, m_underlineAction, m_strikethroughAction,
         m_alignLeftAction, m_alignCenterAction, m_alignRightAction, m_justifyAction,
-        m_bulletAction, m_numberAction, m_checklistAction, m_pageBreakAction
+        m_bulletAction, m_numberAction, m_checklistAction, m_pageBreakAction, m_insertTableAction
     };
+    for (QAction *a : m_tableOpActions)
+        a->setEnabled(on);
+    for (QAction *a : m_styleActions)
+        a->setEnabled(on);
     for (QAction *a : acts) {
         if (a)
             a->setEnabled(on);
@@ -2291,16 +2363,13 @@ bool ShoinFrame::saveMarkdownNow()
         m_statusBar->showMessage("No markdown buffer to save");
         return false;
     }
-    QFile file(m_currentFilePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        QMessageBox::warning(this, "Save Failed",
-                             "Could not write:\n" + m_currentFilePath);
-        return false;
-    }
-    const QByteArray bytes = m_mdEdit->toPlainText().toUtf8();
-    if (file.write(bytes) != bytes.size()) {
-        QMessageBox::warning(this, "Save Failed",
-                             "Short write:\n" + m_currentFilePath);
+    QString err;
+    if (!DocumentIo::writeTextAtomic(m_currentFilePath, m_mdEdit->toPlainText().toUtf8(), &err)) {
+        if (listenModeEnabled())
+            listenLog("save_error", err.isEmpty() ? QStringLiteral("write failed") : err);
+        else
+            QMessageBox::warning(this, "Save Failed",
+                                 "Could not write:\n" + m_currentFilePath + "\n" + err);
         return false;
     }
     m_mdEdit->document()->setModified(false);
@@ -2455,6 +2524,7 @@ void ShoinFrame::emitListenHealth(const QString &openedPath)
 
     listenLogPrinters();
 
+    listenLog("version", QCoreApplication::applicationVersion());
     listenLog("still_running", QStringLiteral("yes"));
     listenLog("health", healthOk ? QStringLiteral("ok") : QStringLiteral("fail"));
 }
@@ -2466,5 +2536,188 @@ void ShoinFrame::requestListenQuit()
     m_listenQuitArmed = true;
     QTimer::singleShot(800, qApp, []() {
         QCoreApplication::quit();
+    });
+}
+
+
+// ---- Find & Replace, paragraph styles, tables (Shoin 2.1.0; editor core from Monastery 2.1.0) ----
+
+void ShoinFrame::showFindReplace(bool replaceMode)
+{
+    if (!m_findDialog) {
+        m_findDialog = new QDialog(this);
+        m_findDialog->setWindowTitle(QStringLiteral("Find & Replace"));
+        m_findDialog->setModal(false);
+        auto *grid = new QGridLayout(m_findDialog);
+        m_findEdit = new QLineEdit(m_findDialog);
+        m_replaceEdit = new QLineEdit(m_findDialog);
+        m_findCaseCheck = new QCheckBox(QStringLiteral("Match case"), m_findDialog);
+        m_findStatusLabel = new QLabel(m_findDialog);
+        auto *prevBtn = new QPushButton(QStringLiteral("Previous"), m_findDialog);
+        auto *nextBtn = new QPushButton(QStringLiteral("Find Next"), m_findDialog);
+        auto *repBtn = new QPushButton(QStringLiteral("Replace"), m_findDialog);
+        auto *repAllBtn = new QPushButton(QStringLiteral("Replace All"), m_findDialog);
+        nextBtn->setDefault(true);
+        grid->addWidget(new QLabel(QStringLiteral("Find:")), 0, 0);
+        grid->addWidget(m_findEdit, 0, 1, 1, 2);
+        grid->addWidget(prevBtn, 0, 3);
+        grid->addWidget(nextBtn, 0, 4);
+        m_replaceRow = new QWidget(m_findDialog);
+        auto *rrow = new QHBoxLayout(m_replaceRow);
+        rrow->setContentsMargins(0, 0, 0, 0);
+        rrow->addWidget(new QLabel(QStringLiteral("Replace:")));
+        rrow->addWidget(m_replaceEdit, 1);
+        rrow->addWidget(repBtn);
+        rrow->addWidget(repAllBtn);
+        grid->addWidget(m_replaceRow, 1, 0, 1, 5);
+        grid->addWidget(m_findCaseCheck, 2, 0, 1, 2);
+        grid->addWidget(m_findStatusLabel, 2, 2, 1, 3);
+        connect(nextBtn, &QPushButton::clicked, this, [this]() { onFindNext(false); });
+        connect(prevBtn, &QPushButton::clicked, this, [this]() { onFindNext(true); });
+        connect(m_findEdit, &QLineEdit::returnPressed, this, [this]() { onFindNext(false); });
+        connect(repBtn, &QPushButton::clicked, this, &ShoinFrame::onReplaceCurrent);
+        connect(repAllBtn, &QPushButton::clicked, this, &ShoinFrame::onReplaceAll);
+    }
+    m_replaceRow->setVisible(replaceMode);
+    m_findDialog->setWindowTitle(replaceMode ? QStringLiteral("Find & Replace") : QStringLiteral("Find"));
+    m_findDialog->show();
+    m_findDialog->raise();
+    m_findDialog->activateWindow();
+    m_findEdit->setFocus();
+    m_findEdit->selectAll();
+}
+
+static QTextDocument::FindFlags shoinFindFlags(bool matchCase, bool backward)
+{
+    QTextDocument::FindFlags f;
+    if (matchCase) f |= QTextDocument::FindCaseSensitively;
+    if (backward) f |= QTextDocument::FindBackward;
+    return f;
+}
+
+void ShoinFrame::onFindNext(bool backward)
+{
+    if (!m_findEdit) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) return;
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+    if (isMarkdownMode() && m_mdEdit) {
+        bool found = m_mdEdit->find(needle, shoinFindFlags(matchCase, backward));
+        if (!found) {
+            QTextCursor c = m_mdEdit->textCursor();
+            c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+            m_mdEdit->setTextCursor(c);
+            found = m_mdEdit->find(needle, shoinFindFlags(matchCase, backward));
+        }
+        m_findStatusLabel->setText(found ? QString() : QStringLiteral("Not found"));
+        return;
+    }
+    m_editor->findText(needle, backward, matchCase,
+                       [this, guard = QPointer<ShoinFrame>(this)](bool found, int index, int total) {
+        if (!guard || !m_findStatusLabel) return;
+        m_findStatusLabel->setText(found ? QStringLiteral("%1 of %2").arg(index).arg(total)
+                                         : QStringLiteral("Not found"));
+    });
+}
+
+void ShoinFrame::onReplaceCurrent()
+{
+    if (!m_findEdit || !m_replaceEdit) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) return;
+    const QString repl = m_replaceEdit->text();
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+    if (isMarkdownMode() && m_mdEdit) {
+        QTextCursor c = m_mdEdit->textCursor();
+        const Qt::CaseSensitivity cs = matchCase ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        if (c.hasSelection() && c.selectedText().compare(needle, cs) == 0)
+            c.insertText(repl);
+        onFindNext(false);
+        return;
+    }
+    m_editor->replaceCurrent(needle, repl, matchCase,
+                             [this, guard = QPointer<ShoinFrame>(this)](int replaced, int remaining, int) {
+        if (!guard || !m_findStatusLabel) return;
+        m_findStatusLabel->setText(replaced > 0 ? QStringLiteral("Replaced; %1 left").arg(remaining)
+                                                : QStringLiteral("Not found"));
+    });
+}
+
+void ShoinFrame::onReplaceAll()
+{
+    if (!m_findEdit || !m_replaceEdit) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) return;
+    const QString repl = m_replaceEdit->text();
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+    if (isMarkdownMode() && m_mdEdit) {
+        QTextDocument *doc = m_mdEdit->document();
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        int count = 0;
+        QTextCursor found(doc);
+        while (true) {
+            found = doc->find(needle, found, shoinFindFlags(matchCase, false));
+            if (found.isNull()) break;
+            found.insertText(repl);
+            ++count;
+        }
+        edit.endEditBlock();
+        m_findStatusLabel->setText(count > 0 ? QStringLiteral("Replaced %1").arg(count) : QStringLiteral("Not found"));
+        return;
+    }
+    m_editor->replaceAll(needle, repl, matchCase,
+                         [this, guard = QPointer<ShoinFrame>(this)](int replaced) {
+        if (!guard || !m_findStatusLabel) return;
+        m_findStatusLabel->setText(replaced > 0 ? QStringLiteral("Replaced %1").arg(replaced)
+                                                : QStringLiteral("Not found"));
+    });
+}
+
+void ShoinFrame::applyParagraphStyle(const QString &tag)
+{
+    if (isMarkdownMode() || !m_editor) return;
+    m_editor->applyBlockStyle(tag);
+}
+
+void ShoinFrame::onInsertTable()
+{
+    if (isMarkdownMode() || !m_editor) return;
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Insert Table"));
+    auto *lay = new QGridLayout(&dlg);
+    auto *rows = new QSpinBox(&dlg);
+    rows->setRange(1, 30);
+    rows->setValue(3);
+    auto *cols = new QSpinBox(&dlg);
+    cols->setRange(1, 12);
+    cols->setValue(3);
+    auto *header = new QCheckBox(QStringLiteral("Include header row"), &dlg);
+    header->setChecked(true);
+    auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(new QLabel(QStringLiteral("Rows:")), 0, 0);
+    lay->addWidget(rows, 0, 1);
+    lay->addWidget(new QLabel(QStringLiteral("Columns:")), 1, 0);
+    lay->addWidget(cols, 1, 1);
+    lay->addWidget(header, 2, 0, 1, 2);
+    lay->addWidget(box, 3, 0, 1, 2);
+    connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted) return;
+    m_editor->insertTable(rows->value(), cols->value(), header->isChecked());
+}
+
+void ShoinFrame::runTableOp(const QString &op, const QString &label)
+{
+    if (isMarkdownMode() || !m_editor) return;
+    if (op == QLatin1String("deleteTable")
+        && QMessageBox::question(this, QStringLiteral("Delete Table"),
+                                 QStringLiteral("Delete the whole table?")) != QMessageBox::Yes)
+        return;
+    QString clean = label;
+    clean.remove(QLatin1Char('&'));
+    m_editor->tableOperation(op, [this, clean, guard = QPointer<ShoinFrame>(this)](bool ok) {
+        if (!guard || !m_statusBar) return;
+        if (!ok) m_statusBar->showMessage(clean + QStringLiteral(": put the caret in a table cell first"));
     });
 }
