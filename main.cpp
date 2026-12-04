@@ -9,6 +9,10 @@
 #include "DocumentIo.h"
 #include "ShoinFrame.h"
 
+#ifndef SHOIN_VERSION
+#define SHOIN_VERSION "2.1.0"
+#endif
+
 static int runHeadlessConvert(const QString &inPath, const QString &outPath)
 {
     QString err;
@@ -19,6 +23,7 @@ static int runHeadlessConvert(const QString &inPath, const QString &outPath)
         ok = DocumentIo::writeFromHtml(outPath, html, &err);
     const QFileInfo outInfo(outPath);
     std::fprintf(stdout, "app: %s\n", qPrintable(QCoreApplication::applicationName()));
+    std::fprintf(stdout, "version: %s\n", qPrintable(QCoreApplication::applicationVersion()));
     std::fprintf(stdout, "in: %s\n", qPrintable(inInfo.absoluteFilePath()));
     std::fprintf(stdout, "out: %s\n", qPrintable(QFileInfo(outPath).absoluteFilePath()));
     std::fprintf(stdout, "in_size: %lld\n", static_cast<long long>(inInfo.size()));
@@ -117,11 +122,27 @@ static void applyLiteWebEngineFlags(int argc, char *argv[])
 }
 
 int main(int argc, char *argv[]) {
+    // Headless --convert: no display, no WebEngine (same as Monastery 2.1.0).
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--convert") == 0) {
+            QCoreApplication capp(argc, argv);
+            capp.setApplicationName("Shoin");
+            capp.setApplicationVersion(QStringLiteral(SHOIN_VERSION));
+            capp.setOrganizationName("Shoin");
+            const QStringList cargs = capp.arguments();
+            const int c = cargs.indexOf(QStringLiteral("--convert"));
+            if (c + 2 >= cargs.size()) {
+                std::fprintf(stderr, "usage: %s --convert <in> <out>\n", qPrintable(capp.applicationName()));
+                return 1;
+            }
+            return runHeadlessConvert(cargs.at(c + 1), cargs.at(c + 2));
+        }
+    }
     applyLiteWebEngineFlags(argc, argv);
     ensureSpellcheckDictionariesPath(argc, argv);
     QApplication app(argc, argv);
     app.setApplicationName("Shoin");
-    app.setApplicationVersion("2.0.2");
+    app.setApplicationVersion(QStringLiteral(SHOIN_VERSION));
     app.setOrganizationName("Shoin");
 
     const QStringList args = app.arguments();
