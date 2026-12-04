@@ -17,6 +17,16 @@ Designed for Linux (Ubuntu/Mint), Shoin provides a clean interface for managing 
 - Single-file AppImage or tiny executable — truly portable
 - Warm, readable interface
 
+## What's new in 2.1.0
+
+- **Monastery 2.1 editor core**: one undo/redo history for typing, formatting, Replace All, styles and tables, with the caret restored. The right-click menu's Undo/Redo use the same history.
+- **Find & Replace** (Ctrl+F / Ctrl+H): Match Case, Find Next/Previous, Replace, Replace All. It works in rich text and in Markdown source view.
+- **Tables** (Table menu): insert, add/delete rows and columns, delete table.
+- **Paragraph styles** (Style menu, Ctrl+Alt+0..3): Normal, Heading 1–3.
+- **Atomic saves** for HTML, DOCX, Markdown and autosaves. Symlinks and permissions are preserved, read-only files are refused, and a failed save never touches the original.
+- **Ledger checkboxes kept**: `data-ledger-id` checkboxes still sync siblings and fire one ledger write-back per tick, now inside the new undo handling.
+- `scripts/sync-monastery-editor.sh` keeps the shared editor files in step with Monastery (`--check`, `--sync`, `--record`). `tests/run-tests.sh` runs the ledger round trip, the save-safety checks and a `--listen` health check on a private display.
+
 ## Building from Source
 
 ### Prerequisites

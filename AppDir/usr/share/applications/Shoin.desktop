@@ -1,9 +1,0 @@
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Shoin
-Comment=Classic word processor with parchment aesthetic
-Exec=Shoin
-Icon=shoin
-Categories=Office;WordProcessor;TextEditor;
-Terminal=false

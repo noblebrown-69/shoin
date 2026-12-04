@@ -35,6 +35,8 @@ class QPlainTextEdit;
 class QStackedWidget;
 class QFontComboBox;
 class QComboBox;
+class QDialog;
+class QCheckBox;
 class QTemporaryFile;
 
 class ShoinFrame : public QWidget {
@@ -121,6 +123,13 @@ private:
     void onPdfPrintingFinished(const QString &path, bool success);
     bool maybeStartListenPrint();
     void onLedgerCheckRequested(const QString &id);
+    void showFindReplace(bool replaceMode);
+    void onFindNext(bool backward = false);
+    void onReplaceCurrent();
+    void onReplaceAll();
+    void onInsertTable();
+    void runTableOp(const QString &op, const QString &label);
+    void applyParagraphStyle(const QString &tag);
     bool documentIsDirty() const;
     void restoreTreeSelection();
     QString themeMenuName(const Theme &th) const;
@@ -167,6 +176,17 @@ private:
     enum ResizeDirection { None, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight };
     ResizeDirection m_resizeDirection;
 
+    QAction *m_findAction = nullptr;
+    QAction *m_replaceAction = nullptr;
+    QAction *m_insertTableAction = nullptr;
+    QList<QAction *> m_tableOpActions;
+    QList<QAction *> m_styleActions;
+    QDialog *m_findDialog = nullptr;
+    QLineEdit *m_findEdit = nullptr;
+    QLineEdit *m_replaceEdit = nullptr;
+    QCheckBox *m_findCaseCheck = nullptr;
+    QLabel *m_findStatusLabel = nullptr;
+    QWidget *m_replaceRow = nullptr;
     QAction *m_newAction = nullptr;
     QAction *m_openAction = nullptr;
     QAction *m_saveAction = nullptr;

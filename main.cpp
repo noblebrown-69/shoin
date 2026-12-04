@@ -1,3 +1,4 @@
+#include <QByteArray>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
@@ -7,6 +8,10 @@
 #include <cstdio>
 #include "DocumentIo.h"
 #include "ShoinFrame.h"
+
+#ifndef SHOIN_VERSION
+#define SHOIN_VERSION "2.1.0"
+#endif
 
 static int runHeadlessConvert(const QString &inPath, const QString &outPath)
 {
@@ -18,6 +23,7 @@ static int runHeadlessConvert(const QString &inPath, const QString &outPath)
         ok = DocumentIo::writeFromHtml(outPath, html, &err);
     const QFileInfo outInfo(outPath);
     std::fprintf(stdout, "app: %s\n", qPrintable(QCoreApplication::applicationName()));
+    std::fprintf(stdout, "version: %s\n", qPrintable(QCoreApplication::applicationVersion()));
     std::fprintf(stdout, "in: %s\n", qPrintable(inInfo.absoluteFilePath()));
     std::fprintf(stdout, "out: %s\n", qPrintable(QFileInfo(outPath).absoluteFilePath()));
     std::fprintf(stdout, "in_size: %lld\n", static_cast<long long>(inInfo.size()));
@@ -92,11 +98,51 @@ static void ensureSpellcheckDictionariesPath(int argc, char *argv[])
     }
 }
 
+// lite: low-RAM QtWebEngine defaults (Qt 6.4 / Chromium 102). Disable with
+// --full or SHOIN_FULL=1 (or WEBENGINE_FULL=1). Flags already present are not duplicated.
+static void applyLiteWebEngineFlags(int argc, char *argv[])
+{
+    for (int i = 1; i < argc; ++i)
+        if (qstrcmp(argv[i], "--full") == 0)
+            return;
+    if (qEnvironmentVariableIntValue("SHOIN_FULL") || qEnvironmentVariableIntValue("WEBENGINE_FULL"))
+        return;
+    QByteArray flags = qgetenv("QTWEBENGINE_CHROMIUM_FLAGS");
+    const char *lite[] = {
+        "--renderer-process-limit=1",
+        "--disable-background-networking",
+        "--js-flags=--max-old-space-size=128",
+    };
+    for (const char *f : lite) {
+        const QByteArray key = QByteArray(f).split('=').first();
+        if (!flags.contains(key))
+            flags += (flags.isEmpty() ? "" : " ") + QByteArray(f);
+    }
+    qputenv("QTWEBENGINE_CHROMIUM_FLAGS", flags);
+}
+
 int main(int argc, char *argv[]) {
+    // Headless --convert: no display, no WebEngine (same as Monastery 2.1.0).
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--convert") == 0) {
+            QCoreApplication capp(argc, argv);
+            capp.setApplicationName("Shoin");
+            capp.setApplicationVersion(QStringLiteral(SHOIN_VERSION));
+            capp.setOrganizationName("Shoin");
+            const QStringList cargs = capp.arguments();
+            const int c = cargs.indexOf(QStringLiteral("--convert"));
+            if (c + 2 >= cargs.size()) {
+                std::fprintf(stderr, "usage: %s --convert <in> <out>\n", qPrintable(capp.applicationName()));
+                return 1;
+            }
+            return runHeadlessConvert(cargs.at(c + 1), cargs.at(c + 2));
+        }
+    }
+    applyLiteWebEngineFlags(argc, argv);
     ensureSpellcheckDictionariesPath(argc, argv);
     QApplication app(argc, argv);
     app.setApplicationName("Shoin");
-    app.setApplicationVersion("2.0.2");
+    app.setApplicationVersion(QStringLiteral(SHOIN_VERSION));
     app.setOrganizationName("Shoin");
 
     const QStringList args = app.arguments();
