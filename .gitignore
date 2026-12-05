@@ -11,3 +11,5 @@ Makefile
 AppDir/
 *.AppImage.*
 Shoin.AppImage.pre-*
+build-win/
+package-win/
