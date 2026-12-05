@@ -10,7 +10,7 @@
 #include "ShoinFrame.h"
 
 #ifndef SHOIN_VERSION
-#define SHOIN_VERSION "2.1.1"
+#define SHOIN_VERSION "2.1.2"
 #endif
 
 static int runHeadlessConvert(const QString &inPath, const QString &outPath)

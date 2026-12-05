@@ -1,6 +1,6 @@
 --- a/editor.html
 +++ b/editor.html
-@@ -574,6 +574,27 @@
+@@ -599,6 +599,27 @@
    }
  }
  
@@ -28,7 +28,7 @@
  function setContent(html) {
    window._loading = true;
    const ed = document.getElementById('editor');
-@@ -1723,12 +1744,14 @@
+@@ -1747,12 +1768,14 @@
          continue;
        }
        const checked = node.checked || node.hasAttribute('checked');
@@ -43,17 +43,23 @@
        continue;
      }
      const keepChecklist = node.tagName === 'UL' && node.classList.contains('checklist');
-@@ -1818,11 +1841,20 @@
+@@ -1836,10 +1859,13 @@
+   const handleCheckboxToggle = function(e) {
      if (!e.target || !e.target.matches || !e.target.matches('input[type=checkbox]'))
        return;
-     _flushTypingRun();
--    syncTaskState(e.target);
 +    if (window._syncingLedger) return; /* FORK:shoin-ledger: sibling sync must not re-fire */
+     // A tick is its own undo step: close any typing run, tick, record the change.
 +    const box = e.target;
+     const beforeHtml = _syncPendingTypingSnapshot();
+     const beforeSel = _captureSelectionPath(ed);
+-    syncTaskState(e.target);
 +    syncTaskState(box);
 +    syncSameLedgerId(box); /* FORK:shoin-ledger */
      window._inBatchEdit = true;
-     window._lastSnapHtml = ed.innerHTML;
+     const afterHtml = ed.innerHTML;
+     const afterSel = _captureSelectionPath(ed);
+@@ -1848,6 +1874,12 @@
+     window._lastSnapSel = afterSel;
      bumpRevision(true);
      window._inBatchEdit = false;
 +    /* FORK:shoin-ledger BEGIN: ledger write-back fires once, on change, when ticked */
