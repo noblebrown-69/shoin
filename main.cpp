@@ -10,7 +10,7 @@
 #include "ShoinFrame.h"
 
 #ifndef SHOIN_VERSION
-#define SHOIN_VERSION "2.1.0"
+#define SHOIN_VERSION "2.1.1"
 #endif
 
 static int runHeadlessConvert(const QString &inPath, const QString &outPath)
@@ -122,6 +122,13 @@ static void applyLiteWebEngineFlags(int argc, char *argv[])
 }
 
 int main(int argc, char *argv[]) {
+    // --version: print and exit before any GUI or display is touched.
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--version") == 0) {
+            std::fprintf(stdout, "Shoin %s\n", SHOIN_VERSION);
+            return 0;
+        }
+    }
     // Headless --convert: no display, no WebEngine (same as Monastery 2.1.0).
     for (int i = 1; i < argc; ++i) {
         if (qstrcmp(argv[i], "--convert") == 0) {

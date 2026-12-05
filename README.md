@@ -17,6 +17,11 @@ Designed for Linux (Ubuntu/Mint), Shoin provides a clean interface for managing 
 - Single-file AppImage or tiny executable — truly portable
 - Warm, readable interface
 
+## What's new in 2.1.1
+
+- Editor core updated to Monastery 2.1.1: undo stores only what changed (deep undo on big documents), typing no longer copies the whole page, Replace All is one fast pass and one undo step. Ledger-ID checkbox sync is unchanged.
+- `Shoin --version` prints the version and exits.
+
 ## What's new in 2.1.0
 
 - **Monastery 2.1 editor core**: one undo/redo history for typing, formatting, Replace All, styles and tables, with the caret restored. The right-click menu's Undo/Redo use the same history.
