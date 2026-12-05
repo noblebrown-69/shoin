@@ -28,11 +28,11 @@ run() { if [ -n "$ARC" ]; then timeout 60 "$ARC" "$BIN" "$@"; else timeout 60 "$
 fail=0
 FX=tests/fixtures/ledger_roundtrip.html
 
-echo "=== [1/4] Async capture static guard ==="
+echo "=== [1/5] Async capture static guard ==="
 tests/check-async-captures.sh || fail=1
 scripts/sync-monastery-editor.sh --check || fail=1
 
-echo "=== [2/4] Ledger round trip (HTML -> DOCX -> HTML, HTML -> HTML) ==="
+echo "=== [2/5] Ledger round trip (HTML -> DOCX -> HTML, HTML -> HTML) ==="
 ( unset DISPLAY; run --convert "$FX" "$WORK/rt.docx" ) > "$WORK/c1.log" 2>&1
 ( unset DISPLAY; run --convert "$WORK/rt.docx" "$WORK/rt.html" ) > "$WORK/c2.log" 2>&1
 ( unset DISPLAY; run --convert "$FX" "$WORK/rt2.html" ) > "$WORK/c3.log" 2>&1
@@ -54,7 +54,7 @@ for p in sys.argv[1:]:
 sys.exit(0 if ok else 1)
 PY
 
-echo "=== [3/4] Atomic save safety ==="
+echo "=== [3/5] Atomic save safety ==="
 printf '<p>original</p>' > "$WORK/keep.html"; ( unset DISPLAY; run --convert "$FX" "$WORK/keep.docx" ) >/dev/null 2>&1
 cp "$WORK/keep.docx" "$WORK/keep.docx.ref"; chmod 444 "$WORK/keep.docx"
 ( unset DISPLAY; run --convert "$WORK/keep.html" "$WORK/keep.docx" ) > "$WORK/ro.log" 2>&1
@@ -64,7 +64,11 @@ ln -s "$WORK/target.html" "$WORK/link.html"
 if [ -L "$WORK/link.html" ] && [ -s "$WORK/target.html" ]; then echo "ok: dangling symlink preserved, target written"; else echo "FAIL: symlink"; fail=1; fi
 if ls -a "$WORK" | grep -q '\.tmp$'; then echo "FAIL: temp file left behind"; fail=1; else echo "ok: no temp files left"; fi
 
-echo "=== [4/4] --listen health on a private display ==="
+echo "=== [4/5] --version (no display) ==="
+( unset DISPLAY; run --version ) > "$WORK/v.log" 2>&1; cat "$WORK/v.log"
+grep -qE "^Shoin [0-9]+\.[0-9]+\.[0-9]+$" "$WORK/v.log" || { echo "FAIL: --version"; fail=1; }
+
+echo "=== [5/5] --listen health on a private display ==="
 D=""; for n in $(seq 91 125); do [ ! -e /tmp/.X11-unix/X$n ] && [ ! -e /tmp/.X$n-lock ] && { D=$n; break; }; done
 [ -n "$D" ] || { echo "FAIL: no free display"; exit 1; }
 Xvnc ":$D" -SecurityTypes None -localhost -rfbport -1 -geometry 1280x960 -depth 24 >/dev/null 2>&1 &
@@ -76,5 +80,5 @@ grep -E "^(opened|version|still_running|health):" "$WORK/listen.log" || tail -8 
 grep -q "^health: ok" "$WORK/listen.log" || fail=1
 kill "$XPID" 2>/dev/null; wait "$XPID" 2>/dev/null; XPID=""
 
-if [ "$fail" -eq 0 ]; then echo; echo "ALL 4 TEST SUITES PASSED"; exit 0; fi
+if [ "$fail" -eq 0 ]; then echo; echo "ALL 5 TEST SUITES PASSED"; exit 0; fi
 echo; echo "TESTS FAILED"; exit 1
