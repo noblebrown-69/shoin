@@ -1,3 +1,4 @@
+#include <QPointer>
 #include "ShoinFrame.h"
 #include "MonasteryEditor.h"
 #include "DocumentIo.h"
@@ -50,12 +51,20 @@
 #include <QSettings>
 #include <QEventLoop>
 #include <QWebEnginePage>
+#include <QWebEngineView>
 #include <QStringConverter>
 #include <QSignalBlocker>
 #include <QCoreApplication>
 #include <QList>
 #include <QPlainTextEdit>
 #include <QStackedWidget>
+#include <QDialog>
+#include <QCheckBox>
+#include <QSpinBox>
+#include <QDialogButtonBox>
+#include <QTextDocument>
+#include <QTextCursor>
+#include <QGridLayout>
 #include <QSyntaxHighlighter>
 #include <QTextCharFormat>
 #include <QTextDocument>
@@ -445,7 +454,11 @@ static void listenLogPrinters()
     listenLog("printers", QString::number(printers.size()));
     listenLog("default_printer", def.isEmpty() ? QStringLiteral("(none)") : def);
     listenLog("has_brother", brother ? QStringLiteral("yes") : QStringLiteral("no"));
+#ifdef Q_OS_WIN
+    listenLog("print_dialog", QStringLiteral("qt"));
+#else
     listenLog("print_dialog", printers.isEmpty() ? QStringLiteral("qt") : QStringLiteral("cups"));
+#endif
 }
 
 
@@ -605,6 +618,22 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
     editMenu->addSeparator();
     editMenu->addAction(m_pageBreakAction);
     editMenu->addAction(m_checklistAction);
+    editMenu->addSeparator();
+    editMenu->addAction(m_findAction);
+    editMenu->addAction(m_replaceAction);
+
+    QMenu *styleMenu = m_menuBar->addMenu("&Style");
+    for (QAction *a : m_styleActions)
+        styleMenu->addAction(a);
+
+    QMenu *tableMenu = m_menuBar->addMenu("T&able");
+    tableMenu->addAction(m_insertTableAction);
+    tableMenu->addSeparator();
+    for (int i = 0; i < m_tableOpActions.size(); ++i) {
+        if (i == 4 || i == 6)
+            tableMenu->addSeparator();
+        tableMenu->addAction(m_tableOpActions.at(i));
+    }
 
     QMenu *themeMenu = m_menuBar->addMenu("&Theme");
     m_themeGroup = new QActionGroup(this);
@@ -616,10 +645,28 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
         m_themeGroup->addAction(action);
         const ThemeId id = th.themeId;
         connect(action, &QAction::triggered, this, [this, id](bool checked) {
-            if (checked)
+            if (checked) {
+                // A manual pick overrides "Follow BushidOS theme".
+                QSettings s(QStringLiteral("Shoin"), QStringLiteral("Shoin"));
+                s.setValue(QStringLiteral("followBushidos"), false);
+                if (m_followBushidosAction) {
+                    const QSignalBlocker b(m_followBushidosAction);
+                    m_followBushidosAction->setChecked(false);
+                }
                 applyTheme(id);
+            }
         });
     }
+    themeMenu->addSeparator();
+    m_followBushidosAction = themeMenu->addAction(QStringLiteral("Follow BushidOS theme"));
+    m_followBushidosAction->setCheckable(true);
+    m_followBushidosAction->setToolTip(QStringLiteral("Use BushidOS Neon automatically when the desktop theme is BushidOS-Neon"));
+    connect(m_followBushidosAction, &QAction::toggled, this, [this](bool on) {
+        QSettings s(QStringLiteral("Shoin"), QStringLiteral("Shoin"));
+        s.setValue(QStringLiteral("followBushidos"), on);
+        const ThemeId saved = themeIdFromString(s.value(QStringLiteral("theme"), QStringLiteral("leather")).toString());
+        applyTheme(on && bushidosNeonActive() ? ThemeId::Neon : saved, false);
+    });
     mainLayout->addWidget(m_menuBar);
 
     m_toolBar = new QToolBar;
@@ -809,7 +856,7 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
     });
     connect(m_editor, &MonasteryEditor::ready, this, [this](bool ok) {
         if (ok)
-            applyTheme(m_currentTheme.themeId);
+            applyTheme(m_currentTheme.themeId, false);
         if (!listenModeEnabled())
             return;
         QTimer::singleShot(250, this, [this]() {
@@ -867,8 +914,8 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
     });
 
     m_wordCountPollTimer = new QTimer(this);
-    m_wordCountPollTimer->setInterval(900);
-    connect(m_wordCountPollTimer, &QTimer::timeout, this, &ShoinFrame::updateWordCount);
+    m_wordCountPollTimer->setInterval(1500);
+    connect(m_wordCountPollTimer, &QTimer::timeout, this, [this]() { if (isMarkdownMode()) updateWordCount(); });  // lite: markdown only; rich-text count comes from wordCountChanged
     m_wordCountPollTimer->start();
 
     m_titleBar->installEventFilter(this);
@@ -880,7 +927,16 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
     updateWordCount();
 
     QSettings settings(QStringLiteral("Shoin"), QStringLiteral("Shoin"));
-    applyTheme(themeIdFromString(settings.value(QStringLiteral("theme"), QStringLiteral("leather")).toString()));
+    const bool followBushidos = settings.value(QStringLiteral("followBushidos"), true).toBool();
+    if (m_followBushidosAction) {
+        const QSignalBlocker blocker(m_followBushidosAction);
+        m_followBushidosAction->setChecked(followBushidos);
+    }
+    const ThemeId savedTheme = themeIdFromString(settings.value(QStringLiteral("theme"), QStringLiteral("leather")).toString());
+    if (followBushidos && bushidosNeonActive())
+        applyTheme(ThemeId::Neon, false);   // auto: never overwrite the saved manual theme
+    else
+        applyTheme(savedTheme);
     updateTitleBar();
 }
 
@@ -896,7 +952,8 @@ QString ShoinFrame::getRealAppDir() {
 }
 
 void ShoinFrame::createDocsFolder() {
-    m_docsDir = getRealAppDir() + "/Docs";
+    const QString docsOverride = qEnvironmentVariable("SHOIN_DOCS_DIR");
+    m_docsDir = docsOverride.isEmpty() ? getRealAppDir() + "/Docs" : docsOverride;
     QDir().mkpath(m_docsDir);
     QDir().mkpath(m_docsDir + "/Articles");
     QDir().mkpath(m_docsDir + "/Journal");
@@ -1021,6 +1078,50 @@ void ShoinFrame::createActions() {
     m_pageBreakAction = new QAction("Insert Page &Break", this);
     connect(m_pageBreakAction, &QAction::triggered, this, &ShoinFrame::onInsertPageBreak);
 
+    m_findAction = new QAction("&Find...", this);
+    m_findAction->setShortcut(QKeySequence::Find);
+    m_findAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(m_findAction, &QAction::triggered, this, [this]() { showFindReplace(false); });
+    addAction(m_findAction);
+
+    m_replaceAction = new QAction("&Replace...", this);
+    m_replaceAction->setShortcut(QKeySequence("Ctrl+H"));
+    m_replaceAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(m_replaceAction, &QAction::triggered, this, [this]() { showFindReplace(true); });
+    addAction(m_replaceAction);
+
+    const QList<QPair<QString, QString>> styles = {
+        {QStringLiteral("&Normal"), QStringLiteral("p")},
+        {QStringLiteral("Heading &1"), QStringLiteral("h1")},
+        {QStringLiteral("Heading &2"), QStringLiteral("h2")},
+        {QStringLiteral("Heading &3"), QStringLiteral("h3")}};
+    for (int i = 0; i < styles.size(); ++i) {
+        QAction *a = new QAction(styles.at(i).first, this);
+        a->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+%1").arg(i)));
+        const QString tag = styles.at(i).second;
+        connect(a, &QAction::triggered, this, [this, tag]() { applyParagraphStyle(tag); });
+        addAction(a);
+        m_styleActions << a;
+    }
+
+    m_insertTableAction = new QAction("&Insert Table...", this);
+    connect(m_insertTableAction, &QAction::triggered, this, &ShoinFrame::onInsertTable);
+    const QList<QPair<QString, QString>> ops = {
+        {QStringLiteral("Add Row &Above"), QStringLiteral("addRowAbove")},
+        {QStringLiteral("Add Row &Below"), QStringLiteral("addRowBelow")},
+        {QStringLiteral("Add Column &Left"), QStringLiteral("addColLeft")},
+        {QStringLiteral("Add Column &Right"), QStringLiteral("addColRight")},
+        {QStringLiteral("Delete Ro&w"), QStringLiteral("deleteRow")},
+        {QStringLiteral("Delete Colu&mn"), QStringLiteral("deleteCol")},
+        {QStringLiteral("&Delete Table"), QStringLiteral("deleteTable")}};
+    for (const auto &op : ops) {
+        QAction *a = new QAction(op.first, this);
+        const QString code = op.second;
+        const QString label = op.first;
+        connect(a, &QAction::triggered, this, [this, code, label]() { runTableOp(code, label); });
+        m_tableOpActions << a;
+    }
+
     m_newFolderAction = new QAction("New Folder", this);
     connect(m_newFolderAction, &QAction::triggered, this, &ShoinFrame::onNewFolder);
 
@@ -1047,11 +1148,11 @@ void ShoinFrame::onAutoSave() {
         if (!hasNamedDocument())
             return;
         const QString dest = autosaveSidecarPath() + QStringLiteral(".md.txt");
-        QFile f(dest);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-            f.write(m_mdEdit->toPlainText().toUtf8());
+        QString err;
+        if (DocumentIo::writeTextAtomic(dest, m_mdEdit->toPlainText().toUtf8(), &err))
             m_statusBar->showMessage("Auto-saved");
-        }
+        else
+            m_statusBar->showMessage("Autosave failed: " + err);
         return;
     }
     if (!m_editor || !m_editor->isDirty())
@@ -1072,7 +1173,9 @@ void ShoinFrame::onAutoSave() {
 }
 
 void ShoinFrame::onPrint() {
-    QPrinter printer(QPrinter::HighResolution);
+    // Heap-owned so the Windows path can hand it to the async WebEngine print job.
+    auto printerOwner = std::make_unique<QPrinter>(QPrinter::HighResolution);
+    QPrinter &printer = *printerOwner;
     const QString defName = QPrinterInfo::defaultPrinterName();
     if (!defName.isEmpty())
         printer.setPrinterName(defName);
@@ -1102,6 +1205,29 @@ void ShoinFrame::onPrint() {
         m_statusBar->showMessage("Printing to file: " + fileName);
         return;
     }
+
+#ifdef Q_OS_WIN
+    // Windows has no CUPS/lp: render the page straight to the chosen printer.
+    {
+        QWebEngineView *view = m_editor->webView();
+        QPrinter *winPrinter = printerOwner.release();
+        auto conn = std::make_shared<QMetaObject::Connection>();
+        *conn = connect(view, &QWebEngineView::printFinished, this,
+                        [this, winPrinter, conn](bool ok) {
+            QObject::disconnect(*conn);
+            delete winPrinter;
+            if (ok) {
+                m_statusBar->showMessage("Sent to printer");
+            } else {
+                m_statusBar->showMessage("Print failed");
+                QMessageBox::warning(this, "Print Failed", "Could not print the document.");
+            }
+        });
+        view->print(winPrinter);
+        m_statusBar->showMessage("Printing...");
+        return;
+    }
+#endif
 
     if (m_printTemp) {
         m_printTemp->deleteLater();
@@ -1824,23 +1950,27 @@ QString ShoinFrame::waitForEditorHtml()
     QElapsedTimer clock;
     clock.start();
     while (clock.elapsed() < 8000) {
-        auto done = std::make_shared<bool>(false);
-        m_editor->fetchHtml([&](const QString &html) {
-            captured = html;
-            *done = true;
+        // UAF fix (laptop crash 2026-10-30 18:15, Shoin+0x1d9b7 in this lambda):
+        // the callback used to capture `done`/`captured` by reference and could fire
+        // after this 400 ms wait (or the whole function) had returned, writing through
+        // a dead stack slot. Capture a shared state object by value instead.
+        struct HtmlWait { bool done = false; QString html; QPointer<QEventLoop> loop; };
+        auto st = std::make_shared<HtmlWait>();
+        m_editor->fetchHtml([st](const QString &html) {
+            st->html = html;
+            st->done = true;
+            if (st->loop)
+                st->loop->quit();
         });
-        if (!*done) {
+        if (!st->done) {
             QEventLoop loop;
-            QTimer pump;
-            pump.setInterval(15);
-            QObject::connect(&pump, &QTimer::timeout, [&]() {
-                if (*done)
-                    loop.quit();
-            });
-            pump.start();
+            st->loop = &loop;
             QTimer::singleShot(400, &loop, &QEventLoop::quit);
             loop.exec();
+            st->loop = nullptr;
         }
+        if (st->done)
+            captured = st->html;
         if (!htmlLooksEmpty(captured))
             return captured;
         QEventLoop pause;
@@ -1891,6 +2021,8 @@ void ShoinFrame::applyUiFont(const Theme &theme)
         ui.setFamilies({"IBM Plex Mono", "Fixed", "Courier New", "DejaVu Sans Mono", "sans-serif"});
     else if (theme.themeId == ThemeId::Leather)
         ui.setFamilies({"Noto Serif", "Georgia", "serif"});
+    else if (theme.themeId == ThemeId::Neon)
+        ui.setFamilies({"Noto Sans", "DejaVu Sans", "sans-serif"});
     else
         ui.setFamilies({"Courier New", "Liberation Mono", "DejaVu Sans Mono", "monospace"});
     ui.setPointSize(10);
@@ -1943,7 +2075,7 @@ void ShoinFrame::colorizeToolbarIcons(const Theme &theme)
     m_checklistAction->setIcon(tinted(QStringLiteral(":/icons/checklist.png")));
 }
 
-void ShoinFrame::applyTheme(ThemeId id)
+void ShoinFrame::applyTheme(ThemeId id, bool persist)
 {
     const Theme t = themeForId(id);
     m_currentTheme = t;
@@ -1952,7 +2084,18 @@ void ShoinFrame::applyTheme(ThemeId id)
     const QString chromeFg = t.pageAsObject ? t.pageBg : t.textOnChrome;
     const QString btnCss = QStringLiteral("border: none; background: transparent; color: %1;").arg(t.textOnChrome);
 
-    setStyleSheet(QStringLiteral("QWidget { background-color: %1; }").arg(t.chromeBg));
+    const QString neonQss = (t.themeId == ThemeId::Neon) ? neonExtraQss() : QString();
+    setStyleSheet(QStringLiteral("QWidget { background-color: %1; }").arg(t.chromeBg) + neonQss);
+    if (m_mdEdit) {
+        if (t.themeId == ThemeId::Neon)
+            m_mdEdit->setStyleSheet(QStringLiteral(
+                "QPlainTextEdit { background-color: #0f0d18; color: #ecebf7; border: none;"
+                " selection-background-color: #c0176e; selection-color: #ffffff; }"));
+        else
+            m_mdEdit->setStyleSheet(QStringLiteral(
+                "QPlainTextEdit { background-color: #1e1a17; color: #F5E8C7; border: none;"
+                " selection-background-color: #5C4A3F; }"));
+    }
 
     if (m_titleBar)
         m_titleBar->setStyleSheet(QStringLiteral("background-color: %1;").arg(t.chromeBg));
@@ -2027,6 +2170,16 @@ void ShoinFrame::applyTheme(ThemeId id)
             "}")
             .arg(treeFg, t.chromeBg, t.chromeHi, t.pageAsObject ? t.pageBg : t.accent, t.chromeLo));
     }
+    if (m_treeView && t.themeId == ThemeId::Neon) {
+        // Binder in Neon: base background, magenta_deep selection, cyan hover.
+        m_treeView->setStyleSheet(m_treeView->styleSheet() + QStringLiteral(
+            "QTreeView, QTreeView::item, QTreeView::branch { color: #ecebf7; background-color: #0f0d18; }"
+            "QTreeView { border: none; outline: 0; selection-background-color: #c0176e; selection-color: #ffffff; }"
+            "QTreeView::item:hover { background-color: #15121f; color: #00e5ff; }"
+            "QTreeView::item:selected, QTreeView::branch:selected { background-color: #c0176e; color: #ffffff; }"
+            "QTreeView QLineEdit { color: #ecebf7; background-color: #15121f; border: 1px solid #00e5ff;"
+            " selection-background-color: #c0176e; selection-color: #ffffff; }"));
+    }
     if (m_titleEdit) {
         m_titleEdit->setStyleSheet(QStringLiteral(
             "QLineEdit {"
@@ -2071,6 +2224,7 @@ void ShoinFrame::applyTheme(ThemeId id)
     dialogCss.replace(QStringLiteral("__SELBG__"), t.menuSelectedBg);
     dialogCss.replace(QStringLiteral("__SELFG__"), t.menuSelectedFg);
     dialogCss.replace(QStringLiteral("__CHROMEFG__"), chromeFg);
+    dialogCss += neonQss;
     qApp->setStyleSheet(dialogCss);
 
     colorizeToolbarIcons(t);
@@ -2084,8 +2238,10 @@ void ShoinFrame::applyTheme(ThemeId id)
     if (m_editor)
         m_editor->applyTheme(t);
 
-    QSettings settings(QStringLiteral("Shoin"), QStringLiteral("Shoin"));
-    settings.setValue(QStringLiteral("theme"), t.id);
+    if (persist) {
+        QSettings settings(QStringLiteral("Shoin"), QStringLiteral("Shoin"));
+        settings.setValue(QStringLiteral("theme"), t.id);
+    }
 }
 
 QIcon ShoinFrame::createToolbarIcon(const QString &symbol) {
@@ -2113,8 +2269,12 @@ void ShoinFrame::setFormatActionsEnabled(bool on)
     const QList<QAction *> acts = {
         m_boldAction, m_italicAction, m_underlineAction, m_strikethroughAction,
         m_alignLeftAction, m_alignCenterAction, m_alignRightAction, m_justifyAction,
-        m_bulletAction, m_numberAction, m_checklistAction, m_pageBreakAction
+        m_bulletAction, m_numberAction, m_checklistAction, m_pageBreakAction, m_insertTableAction
     };
+    for (QAction *a : m_tableOpActions)
+        a->setEnabled(on);
+    for (QAction *a : m_styleActions)
+        a->setEnabled(on);
     for (QAction *a : acts) {
         if (a)
             a->setEnabled(on);
@@ -2233,16 +2393,13 @@ bool ShoinFrame::saveMarkdownNow()
         m_statusBar->showMessage("No markdown buffer to save");
         return false;
     }
-    QFile file(m_currentFilePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        QMessageBox::warning(this, "Save Failed",
-                             "Could not write:\n" + m_currentFilePath);
-        return false;
-    }
-    const QByteArray bytes = m_mdEdit->toPlainText().toUtf8();
-    if (file.write(bytes) != bytes.size()) {
-        QMessageBox::warning(this, "Save Failed",
-                             "Short write:\n" + m_currentFilePath);
+    QString err;
+    if (!DocumentIo::writeTextAtomic(m_currentFilePath, m_mdEdit->toPlainText().toUtf8(), &err)) {
+        if (listenModeEnabled())
+            listenLog("save_error", err.isEmpty() ? QStringLiteral("write failed") : err);
+        else
+            QMessageBox::warning(this, "Save Failed",
+                                 "Could not write:\n" + m_currentFilePath + "\n" + err);
         return false;
     }
     m_mdEdit->document()->setModified(false);
@@ -2280,6 +2437,12 @@ void ShoinFrame::onLedgerCheckRequested(const QString &id)
     }
     const QString date = m.captured(1);
 
+#ifdef Q_OS_WIN
+    // The ledger write-back is a Linux-side script; on Windows tick-sync still works but
+    // there is nothing to call, so skip quietly instead of reporting a failure on every tick.
+    qInfo("ledger check skipped on Windows (%s)", qPrintable(cleanId));
+    return;
+#endif
     auto *proc = new QProcess(this);
     const QStringList args{
         QStringLiteral("$HOME/.hermes/scripts/ledger"),
@@ -2397,6 +2560,7 @@ void ShoinFrame::emitListenHealth(const QString &openedPath)
 
     listenLogPrinters();
 
+    listenLog("version", QCoreApplication::applicationVersion());
     listenLog("still_running", QStringLiteral("yes"));
     listenLog("health", healthOk ? QStringLiteral("ok") : QStringLiteral("fail"));
 }
@@ -2408,5 +2572,188 @@ void ShoinFrame::requestListenQuit()
     m_listenQuitArmed = true;
     QTimer::singleShot(800, qApp, []() {
         QCoreApplication::quit();
+    });
+}
+
+
+// ---- Find & Replace, paragraph styles, tables (Shoin 2.1.0; editor core from Monastery 2.1.0) ----
+
+void ShoinFrame::showFindReplace(bool replaceMode)
+{
+    if (!m_findDialog) {
+        m_findDialog = new QDialog(this);
+        m_findDialog->setWindowTitle(QStringLiteral("Find & Replace"));
+        m_findDialog->setModal(false);
+        auto *grid = new QGridLayout(m_findDialog);
+        m_findEdit = new QLineEdit(m_findDialog);
+        m_replaceEdit = new QLineEdit(m_findDialog);
+        m_findCaseCheck = new QCheckBox(QStringLiteral("Match case"), m_findDialog);
+        m_findStatusLabel = new QLabel(m_findDialog);
+        auto *prevBtn = new QPushButton(QStringLiteral("Previous"), m_findDialog);
+        auto *nextBtn = new QPushButton(QStringLiteral("Find Next"), m_findDialog);
+        auto *repBtn = new QPushButton(QStringLiteral("Replace"), m_findDialog);
+        auto *repAllBtn = new QPushButton(QStringLiteral("Replace All"), m_findDialog);
+        nextBtn->setDefault(true);
+        grid->addWidget(new QLabel(QStringLiteral("Find:")), 0, 0);
+        grid->addWidget(m_findEdit, 0, 1, 1, 2);
+        grid->addWidget(prevBtn, 0, 3);
+        grid->addWidget(nextBtn, 0, 4);
+        m_replaceRow = new QWidget(m_findDialog);
+        auto *rrow = new QHBoxLayout(m_replaceRow);
+        rrow->setContentsMargins(0, 0, 0, 0);
+        rrow->addWidget(new QLabel(QStringLiteral("Replace:")));
+        rrow->addWidget(m_replaceEdit, 1);
+        rrow->addWidget(repBtn);
+        rrow->addWidget(repAllBtn);
+        grid->addWidget(m_replaceRow, 1, 0, 1, 5);
+        grid->addWidget(m_findCaseCheck, 2, 0, 1, 2);
+        grid->addWidget(m_findStatusLabel, 2, 2, 1, 3);
+        connect(nextBtn, &QPushButton::clicked, this, [this]() { onFindNext(false); });
+        connect(prevBtn, &QPushButton::clicked, this, [this]() { onFindNext(true); });
+        connect(m_findEdit, &QLineEdit::returnPressed, this, [this]() { onFindNext(false); });
+        connect(repBtn, &QPushButton::clicked, this, &ShoinFrame::onReplaceCurrent);
+        connect(repAllBtn, &QPushButton::clicked, this, &ShoinFrame::onReplaceAll);
+    }
+    m_replaceRow->setVisible(replaceMode);
+    m_findDialog->setWindowTitle(replaceMode ? QStringLiteral("Find & Replace") : QStringLiteral("Find"));
+    m_findDialog->show();
+    m_findDialog->raise();
+    m_findDialog->activateWindow();
+    m_findEdit->setFocus();
+    m_findEdit->selectAll();
+}
+
+static QTextDocument::FindFlags shoinFindFlags(bool matchCase, bool backward)
+{
+    QTextDocument::FindFlags f;
+    if (matchCase) f |= QTextDocument::FindCaseSensitively;
+    if (backward) f |= QTextDocument::FindBackward;
+    return f;
+}
+
+void ShoinFrame::onFindNext(bool backward)
+{
+    if (!m_findEdit) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) return;
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+    if (isMarkdownMode() && m_mdEdit) {
+        bool found = m_mdEdit->find(needle, shoinFindFlags(matchCase, backward));
+        if (!found) {
+            QTextCursor c = m_mdEdit->textCursor();
+            c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+            m_mdEdit->setTextCursor(c);
+            found = m_mdEdit->find(needle, shoinFindFlags(matchCase, backward));
+        }
+        m_findStatusLabel->setText(found ? QString() : QStringLiteral("Not found"));
+        return;
+    }
+    m_editor->findText(needle, backward, matchCase,
+                       [this, guard = QPointer<ShoinFrame>(this)](bool found, int index, int total) {
+        if (!guard || !m_findStatusLabel) return;
+        m_findStatusLabel->setText(found ? QStringLiteral("%1 of %2").arg(index).arg(total)
+                                         : QStringLiteral("Not found"));
+    });
+}
+
+void ShoinFrame::onReplaceCurrent()
+{
+    if (!m_findEdit || !m_replaceEdit) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) return;
+    const QString repl = m_replaceEdit->text();
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+    if (isMarkdownMode() && m_mdEdit) {
+        QTextCursor c = m_mdEdit->textCursor();
+        const Qt::CaseSensitivity cs = matchCase ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        if (c.hasSelection() && c.selectedText().compare(needle, cs) == 0)
+            c.insertText(repl);
+        onFindNext(false);
+        return;
+    }
+    m_editor->replaceCurrent(needle, repl, matchCase,
+                             [this, guard = QPointer<ShoinFrame>(this)](int replaced, int remaining, int) {
+        if (!guard || !m_findStatusLabel) return;
+        m_findStatusLabel->setText(replaced > 0 ? QStringLiteral("Replaced; %1 left").arg(remaining)
+                                                : QStringLiteral("Not found"));
+    });
+}
+
+void ShoinFrame::onReplaceAll()
+{
+    if (!m_findEdit || !m_replaceEdit) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) return;
+    const QString repl = m_replaceEdit->text();
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+    if (isMarkdownMode() && m_mdEdit) {
+        QTextDocument *doc = m_mdEdit->document();
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        int count = 0;
+        QTextCursor found(doc);
+        while (true) {
+            found = doc->find(needle, found, shoinFindFlags(matchCase, false));
+            if (found.isNull()) break;
+            found.insertText(repl);
+            ++count;
+        }
+        edit.endEditBlock();
+        m_findStatusLabel->setText(count > 0 ? QStringLiteral("Replaced %1").arg(count) : QStringLiteral("Not found"));
+        return;
+    }
+    m_editor->replaceAll(needle, repl, matchCase,
+                         [this, guard = QPointer<ShoinFrame>(this)](int replaced) {
+        if (!guard || !m_findStatusLabel) return;
+        m_findStatusLabel->setText(replaced > 0 ? QStringLiteral("Replaced %1").arg(replaced)
+                                                : QStringLiteral("Not found"));
+    });
+}
+
+void ShoinFrame::applyParagraphStyle(const QString &tag)
+{
+    if (isMarkdownMode() || !m_editor) return;
+    m_editor->applyBlockStyle(tag);
+}
+
+void ShoinFrame::onInsertTable()
+{
+    if (isMarkdownMode() || !m_editor) return;
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Insert Table"));
+    auto *lay = new QGridLayout(&dlg);
+    auto *rows = new QSpinBox(&dlg);
+    rows->setRange(1, 30);
+    rows->setValue(3);
+    auto *cols = new QSpinBox(&dlg);
+    cols->setRange(1, 12);
+    cols->setValue(3);
+    auto *header = new QCheckBox(QStringLiteral("Include header row"), &dlg);
+    header->setChecked(true);
+    auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(new QLabel(QStringLiteral("Rows:")), 0, 0);
+    lay->addWidget(rows, 0, 1);
+    lay->addWidget(new QLabel(QStringLiteral("Columns:")), 1, 0);
+    lay->addWidget(cols, 1, 1);
+    lay->addWidget(header, 2, 0, 1, 2);
+    lay->addWidget(box, 3, 0, 1, 2);
+    connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted) return;
+    m_editor->insertTable(rows->value(), cols->value(), header->isChecked());
+}
+
+void ShoinFrame::runTableOp(const QString &op, const QString &label)
+{
+    if (isMarkdownMode() || !m_editor) return;
+    if (op == QLatin1String("deleteTable")
+        && QMessageBox::question(this, QStringLiteral("Delete Table"),
+                                 QStringLiteral("Delete the whole table?")) != QMessageBox::Yes)
+        return;
+    QString clean = label;
+    clean.remove(QLatin1Char('&'));
+    m_editor->tableOperation(op, [this, clean, guard = QPointer<ShoinFrame>(this)](bool ok) {
+        if (!guard || !m_statusBar) return;
+        if (!ok) m_statusBar->showMessage(clean + QStringLiteral(": put the caret in a table cell first"));
     });
 }

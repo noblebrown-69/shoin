@@ -1,0 +1,73 @@
+--- a/editor.html
++++ b/editor.html
+@@ -599,6 +599,27 @@
+   }
+ }
+ 
++/* FORK:shoin-ledger BEGIN */
++/** One tick = every checkbox with the same data-ledger-id matches. */
++function syncSameLedgerId(source) {
++  if (!source || window._syncingLedger) return;
++  const lid = source.getAttribute('data-ledger-id');
++  if (!lid) return;
++  window._syncingLedger = true;
++  try {
++    const checked = !!source.checked;
++    document.querySelectorAll('#editor li.task input[type=checkbox][data-ledger-id]').forEach(function(box) {
++      if (box === source) return;
++      if (box.getAttribute('data-ledger-id') !== lid) return;
++      if (box.checked !== checked) box.checked = checked;
++      syncTaskState(box);
++    });
++  } finally {
++    window._syncingLedger = false;
++  }
++}
++/* FORK:shoin-ledger END */
++
+ function setContent(html) {
+   window._loading = true;
+   const ed = document.getElementById('editor');
+@@ -1747,12 +1768,14 @@
+         continue;
+       }
+       const checked = node.checked || node.hasAttribute('checked');
++      const ledgerId = node.getAttribute('data-ledger-id'); /* FORK:shoin-ledger */
+       while (node.attributes.length)
+         node.removeAttribute(node.attributes[0].name);
+       node.setAttribute('type', 'checkbox');
+       node.setAttribute('contenteditable', 'false');
+       if (checked)
+         node.setAttribute('checked', '');
++      if (ledgerId) node.setAttribute('data-ledger-id', ledgerId); /* FORK:shoin-ledger */
+       continue;
+     }
+     const keepChecklist = node.tagName === 'UL' && node.classList.contains('checklist');
+@@ -1836,10 +1859,13 @@
+   const handleCheckboxToggle = function(e) {
+     if (!e.target || !e.target.matches || !e.target.matches('input[type=checkbox]'))
+       return;
++    if (window._syncingLedger) return; /* FORK:shoin-ledger: sibling sync must not re-fire */
+     // A tick is its own undo step: close any typing run, tick, record the change.
++    const box = e.target;
+     const beforeHtml = _syncPendingTypingSnapshot();
+     const beforeSel = _captureSelectionPath(ed);
+-    syncTaskState(e.target);
++    syncTaskState(box);
++    syncSameLedgerId(box); /* FORK:shoin-ledger */
+     window._inBatchEdit = true;
+     const afterHtml = ed.innerHTML;
+     const afterSel = _captureSelectionPath(ed);
+@@ -1848,6 +1874,12 @@
+     window._lastSnapSel = afterSel;
+     bumpRevision(true);
+     window._inBatchEdit = false;
++    /* FORK:shoin-ledger BEGIN: ledger write-back fires once, on change, when ticked */
++    if (e.type === 'change' && box.checked) {
++      const lid = box.getAttribute('data-ledger-id');
++      if (lid) console.log('sho-ledger-check:' + lid);
++    }
++    /* FORK:shoin-ledger END */
+   };
+   ed.addEventListener('click', handleCheckboxToggle);
+   ed.addEventListener('change', handleCheckboxToggle);

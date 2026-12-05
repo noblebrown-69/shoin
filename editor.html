@@ -62,6 +62,30 @@
   #editor table { border-collapse: collapse; width: 100%; margin: 0.6em 0 0.8em; }
   #editor th, #editor td { border: 1px solid #ddd; padding: 0.3em 0.5em; vertical-align: top; }
   #editor th { background: #f0f0f0; font-weight: bold; text-align: left; }
+  /* BushidOS Neon: only active when <html> has class theme-neon (set by applyTheme). */
+  html.theme-neon #editor { caret-color: #00e5ff; }
+  html.theme-neon ::selection { background: #c0176e; color: #ffffff; }
+  html.theme-neon #editor h1, html.theme-neon #editor h2 { color: #ff2e88; }
+  html.theme-neon #editor h3, html.theme-neon #editor h4, html.theme-neon #editor h5, html.theme-neon #editor h6 { color: #00e5ff; }
+  html.theme-neon #editor a { color: #00e5ff; text-decoration: underline; text-decoration-color: rgba(0, 229, 255, 0.5); }
+  html.theme-neon #editor a:visited { color: #b388ff; }
+  html.theme-neon #editor code, html.theme-neon #editor pre { font-family: "DejaVu Sans Mono", "Liberation Mono", monospace; background: #15121f; color: #ffcc4d; border: 1px solid #3a3350; border-radius: 4px; }
+  html.theme-neon #editor code { padding: 0.05em 0.3em; }
+  html.theme-neon #editor pre { padding: 0.6em 0.8em; overflow-x: auto; }
+  html.theme-neon #editor pre code { border: none; padding: 0; background: none; }
+  html.theme-neon #editor blockquote { border-left: 3px solid #ff2e88; margin-left: 0; padding-left: 1em; color: #c9c6dc; }
+  html.theme-neon #editor hr { border: none; border-top: 1px solid #3a3350; }
+  html.theme-neon .page-break { border-top-color: #3a3350; }
+  html.theme-neon #editor th, html.theme-neon #editor td { border-color: #3a3350; }
+  html.theme-neon #editor th { background: #17141f; color: #ecebf7; }
+  html.theme-neon li.task input[type=checkbox] { accent-color: #00e5ff; }
+  html.theme-neon::-webkit-scrollbar, html.theme-neon ::-webkit-scrollbar { width: 12px; height: 12px; background: #121019; }
+  html.theme-neon::-webkit-scrollbar-thumb, html.theme-neon ::-webkit-scrollbar-thumb { background: #4a4262; border-radius: 4px; border: 2px solid #121019; }
+  html.theme-neon::-webkit-scrollbar-thumb:hover, html.theme-neon ::-webkit-scrollbar-thumb:hover { background: #298ba9; }
+  html.theme-neon::-webkit-scrollbar-corner, html.theme-neon ::-webkit-scrollbar-corner { background: #121019; }
+  @media print {
+    html.theme-neon #editor * { color: #000000 !important; background: transparent !important; border-color: #999999 !important; }
+  }
   @media print {
     html, body, .page, #editor {
       background: #ffffff !important;
@@ -94,6 +118,7 @@
     li.task input[type=checkbox] { display: none; }
     li.task > span::before { content: "[ ] "; font-family: inherit; }
     li.task.done > span::before { content: "[x] "; }
+    #editor th, #editor td { border: 1px solid #333333 !important; color: #000000 !important; background: transparent !important; }
   }
 </style>
 </head>
@@ -104,10 +129,463 @@
 
 <script>
 window.monasteryDirty = false;
+window._monasteryRev = 0;
+window._wordCountRev = -1;
+window._cachedWordCount = 0;
+window._selRev = 1;
+window._lastPolledSelRev = 0;
+window._undoStates = [];
+window._undoIdx = -1;
+window._undoBytes = 0;
+window._undoCurHtml = '';
+window._typingRun = null;
+// Undo history stores deltas, not full copies: only the current state's HTML is
+// kept whole, and every step stores the hunks that turn the previous state into
+// it. A keystroke in a 3 MB book costs a few bytes; a Replace All costs about
+// the size of the matched text. Memory stays bounded by the caps below.
+const _UNDO_MAX_STATES = 200;                   // steps kept at most
+const _UNDO_MIN_STATES = 10;                    // steps kept even past the soft byte cap
+const _UNDO_MAX_BYTES = 32 * 1024 * 1024;       // soft cap on stored deltas
+const _UNDO_HARD_MAX_BYTES = 96 * 1024 * 1024;  // never exceeded, whatever the step count
+const _TYPING_IDLE_MS = 750;                    // a typing run ends after this much idle time
+window._inUndoRedo = false;
+window._inBatchEdit = false;
+window._inExecCmd = false;
+// _lastSnapHtml is the page as of the last undo-timeline sync. Assigning it
+// declares "the page matches this string now", which also resets the
+// MutationObserver bookkeeping below, so _domIsClean() can say - without
+// serializing - whether the page has changed since.
+let _snapHtmlValue = '';
+let _domTouched = false;
+let _domObserver = null;
+Object.defineProperty(window, '_lastSnapHtml', {
+  configurable: true,
+  get: function() { return _snapHtmlValue; },
+  set: function(v) {
+    _snapHtmlValue = v;
+    _domTouched = false;
+    if (_domObserver) _domObserver.takeRecords();
+  }
+});
+window._lastSnapSel = null;
+function _domIsClean() {
+  if (_domObserver && _domObserver.takeRecords().length) _domTouched = true;
+  return !_domTouched;
+}
+function _currentHtml(ed) {
+  return _domIsClean() ? _snapHtmlValue : ed.innerHTML;
+}
+
+const _BLOCK_TAGS = {
+  P:1, DIV:1, H1:1, H2:1, H3:1, H4:1, H5:1, H6:1,
+  LI:1, UL:1, OL:1, TD:1, TH:1, TR:1, TABLE:1,
+  BLOCKQUOTE:1, PRE:1, HR:1, BR:1, SECTION:1, ARTICLE:1
+};
+
+function _commonPrefixLen(a, b) {
+  const n = Math.min(a.length, b.length);
+  let lo = 0;
+  let step = 4096;
+  while (lo + step <= n && a.substr(lo, step) === b.substr(lo, step)) lo += step;
+  while (step > 1) {
+    step = step >> 1;
+    while (lo + step <= n && a.substr(lo, step) === b.substr(lo, step)) lo += step;
+  }
+  while (lo < n && a.charCodeAt(lo) === b.charCodeAt(lo)) lo++;
+  return lo;
+}
+
+function _commonSuffixLen(a, b, maxLen) {
+  const n = Math.min(maxLen, a.length, b.length);
+  let k = 0;
+  let step = 4096;
+  const la = a.length, lb = b.length;
+  while (k + step <= n && a.substr(la - k - step, step) === b.substr(lb - k - step, step)) k += step;
+  while (step > 1) {
+    step = step >> 1;
+    while (k + step <= n && a.substr(la - k - step, step) === b.substr(lb - k - step, step)) k += step;
+  }
+  while (k < n && a.charCodeAt(la - k - 1) === b.charCodeAt(lb - k - 1)) k++;
+  return k;
+}
+
+const _DIFF_TOKEN_RE = /[^\s<>&;"=\/]+|[\s<>&;"=\/]+/g;
+const _DIFF_WINDOW = 48;
+
+// Hunks: parallel arrays P (offset in the old string), D (old text), I (new text).
+function _applyPatchForward(oldStr, p) {
+  const out = [];
+  let last = 0;
+  for (let h = 0; h < p.P.length; h++) {
+    out.push(oldStr.slice(last, p.P[h]), p.I[h]);
+    last = p.P[h] + p.D[h].length;
+  }
+  out.push(oldStr.slice(last));
+  return out.join('');
+}
+
+function _applyPatchReverse(newStr, p) {
+  const out = [];
+  let last = 0;
+  let delta = 0;
+  for (let h = 0; h < p.P.length; h++) {
+    const pn = p.P[h] + delta;
+    out.push(newStr.slice(last, pn), p.D[h]);
+    last = pn + p.I[h].length;
+    delta += p.I[h].length - p.D[h].length;
+  }
+  out.push(newStr.slice(last));
+  return out.join('');
+}
+
+function _patchBytes(p) {
+  let b = 64;
+  for (let h = 0; h < p.P.length; h++) b += (p.D[h].length + p.I[h].length) * 2 + 24;
+  return b;
+}
+
+function _diffHtml(a, b) {
+  const pre = _commonPrefixLen(a, b);
+  const suf = _commonSuffixLen(a, b, Math.min(a.length, b.length) - pre);
+  const midA = a.slice(pre, a.length - suf);
+  const midB = b.slice(pre, b.length - suf);
+  const single = { P: [pre], D: [midA], I: [midB] };
+  if (midA.length + midB.length < 4096) return single;
+  const ta = midA.match(_DIFF_TOKEN_RE) || [];
+  const tb = midB.match(_DIFF_TOKEN_RE) || [];
+  const na = ta.length, nb = tb.length;
+  const P = [], D = [], I = [];
+  let i = 0, j = 0, posA = pre, budget = 4000000;
+  const same3 = function(x, y) {
+    for (let k = 0; k < 3; k++) {
+      const ex = x + k >= na, ey = y + k >= nb;
+      if (ex || ey) return ex && ey;
+      if (ta[x + k] !== tb[y + k]) return false;
+    }
+    return true;
+  };
+  while (i < na && j < nb) {
+    if (ta[i] === tb[j]) { posA += ta[i].length; i++; j++; continue; }
+    let fx = -1, fy = -1;
+    for (let k = 1; k <= 2 * _DIFF_WINDOW && fx < 0; k++) {
+      for (let x = Math.max(0, k - _DIFF_WINDOW); x <= Math.min(k, _DIFF_WINDOW); x++) {
+        const y = k - x;
+        if (--budget < 0) return single;
+        if (i + x <= na && j + y <= nb && same3(i + x, j + y)) { fx = x; fy = y; break; }
+      }
+    }
+    if (fx < 0) { fx = na - i; fy = nb - j; }
+    const d = ta.slice(i, i + fx).join('');
+    const ins = tb.slice(j, j + fy).join('');
+    const hl = P.length - 1;
+    if (hl >= 0 && P[hl] + D[hl].length === posA) { D[hl] += d; I[hl] += ins; }
+    else { P.push(posA); D.push(d); I.push(ins); }
+    posA += d.length; i += fx; j += fy;
+  }
+  if (i < na || j < nb) {
+    const d = ta.slice(i).join(''), ins = tb.slice(j).join('');
+    const hl = P.length - 1;
+    if (hl >= 0 && P[hl] + D[hl].length === posA) { D[hl] += d; I[hl] += ins; }
+    else { P.push(posA); D.push(d); I.push(ins); }
+  }
+  const p = { P: P, D: D, I: I };
+  // Never trust the hunks blindly: they must reproduce both sides exactly.
+  if (_applyPatchForward(a, p) !== b || _applyPatchReverse(b, p) !== a) return single;
+  return p;
+}
+
+function _truncateRedoStates() {
+  if (window._undoIdx < 0) return;
+  while (window._undoStates.length - 1 > window._undoIdx) {
+    const dropped = window._undoStates.pop();
+    window._undoBytes -= dropped.bytes;
+  }
+  if (window._undoBytes < 0) window._undoBytes = 0;
+}
+
+function _trimUndoTimeline() {
+  const steps = function() { return window._undoStates.length - 1; };
+  while (window._undoStates.length > 2 && window._undoIdx > 0
+         && (steps() > _UNDO_MAX_STATES
+             || window._undoBytes > _UNDO_HARD_MAX_BYTES
+             || (window._undoBytes > _UNDO_MAX_BYTES && steps() > _UNDO_MIN_STATES))) {
+    window._undoStates.shift();
+    const base = window._undoStates[0];
+    window._undoBytes -= base.bytes;
+    base.patch = null;
+    base.bytes = 0;
+    window._undoIdx--;
+  }
+  if (window._undoBytes < 0) window._undoBytes = 0;
+}
+
+function _resetUndoTimeline(html) {
+  const h = String(html || '');
+  if (window._typingRun && window._typingRun.timer) clearTimeout(window._typingRun.timer);
+  window._typingRun = null;
+  window._undoStates = [{ patch: null, sel: null, bytes: 0, typing: false, inputType: '', ts: 0 }];
+  window._undoIdx = 0;
+  window._undoBytes = 0;
+  window._undoCurHtml = h;
+  window._lastSnapHtml = h;
+  window._lastSnapSel = null;
+}
+
+function getUndoHistoryStats() {
+  _syncPendingTypingSnapshot();
+  const n = window._undoStates.length;
+  const idx = window._undoIdx;
+  return {
+    stateCount: n,
+    undoDepth: idx > 0 ? idx : 0,
+    redoDepth: (idx >= 0 && n > idx + 1) ? (n - 1 - idx) : 0,
+    totalBytes: window._undoBytes,
+    maxBytes: _UNDO_HARD_MAX_BYTES,
+    softMaxBytes: _UNDO_MAX_BYTES,
+    maxStates: _UNDO_MAX_STATES,
+    minStates: _UNDO_MIN_STATES,
+    currentDocBytes: (window._undoCurHtml || '').length * 2,
+    storage: 'delta',
+    deduplicated: true
+  };
+}
+
+function bumpRevision(setDirty) {
+  window._monasteryRev++;
+  if (setDirty && !window._loading) {
+    window.monasteryDirty = true;
+    if (!window._inUndoRedo && !window._inBatchEdit) {
+      _truncateRedoStates();
+    }
+  }
+}
+
+function _nodePathFromRoot(root, node) {
+  if (!root || !node) return null;
+  if (node === root) return [];
+  const path = [];
+  let cur = node;
+  while (cur && cur !== root) {
+    const parent = cur.parentNode;
+    if (!parent) return null;
+    let idx = -1;
+    const kids = parent.childNodes;
+    for (let i = 0; i < kids.length; i++) {
+      if (kids[i] === cur) { idx = i; break; }
+    }
+    if (idx < 0) return null;
+    path.push(idx);
+    cur = parent;
+  }
+  if (cur !== root) return null;
+  path.reverse();
+  return path;
+}
+
+function _resolveNodePath(root, path) {
+  if (!root || !path) return null;
+  let cur = root;
+  for (let i = 0; i < path.length; i++) {
+    const idx = path[i];
+    if (!cur || !cur.childNodes || idx < 0 || idx >= cur.childNodes.length)
+      return null;
+    cur = cur.childNodes[idx];
+  }
+  return cur;
+}
+
+function _captureSelectionPath(ed) {
+  if (!ed) return null;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const r = sel.getRangeAt(0);
+  if (!ed.contains(r.startContainer) || !ed.contains(r.endContainer))
+    return null;
+  const startPath = _nodePathFromRoot(ed, r.startContainer);
+  const endPath = _nodePathFromRoot(ed, r.endContainer);
+  if (!startPath || !endPath) return null;
+  return {
+    startPath: startPath,
+    startOffset: r.startOffset,
+    endPath: endPath,
+    endOffset: r.endOffset
+  };
+}
+
+function _restoreSelectionPath(ed, saved) {
+  if (!ed || !saved) return false;
+  const startNode = _resolveNodePath(ed, saved.startPath);
+  const endNode = _resolveNodePath(ed, saved.endPath);
+  if (!startNode || !endNode) return false;
+  const maxStart = (startNode.nodeType === 3) ? startNode.nodeValue.length : startNode.childNodes.length;
+  const maxEnd = (endNode.nodeType === 3) ? endNode.nodeValue.length : endNode.childNodes.length;
+  const sOff = Math.max(0, Math.min(saved.startOffset, maxStart));
+  const eOff = Math.max(0, Math.min(saved.endOffset, maxEnd));
+  try {
+    ed.focus();
+    const r = document.createRange();
+    r.setStart(startNode, sOff);
+    r.setEnd(endNode, eOff);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function _restoreSnapshotHtml(html, savedSel) {
+  const ed = document.getElementById('editor');
+  if (!ed) return;
+  ed.innerHTML = html;
+  ed.querySelectorAll('li.task input[type=checkbox]').forEach(function(box) {
+    box.checked = box.checked || box.hasAttribute('checked');
+    syncTaskState(box);
+  });
+  if (savedSel)
+    _restoreSelectionPath(ed, savedSel);
+}
+
+function _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel, meta) {
+  if (beforeHtml === afterHtml) return;
+  if (window._undoStates.length === 0 || window._undoIdx < 0) {
+    _resetUndoTimeline(beforeHtml);
+  }
+  _truncateRedoStates();
+  const cur = window._undoStates[window._undoIdx];
+  if (cur) {
+    if (beforeSel) cur.sel = beforeSel;
+    if (window._undoCurHtml !== beforeHtml) {
+      // The page changed outside the timeline (e.g. a checkbox tick): fold that
+      // change into the current step so undo lands exactly on beforeHtml.
+      if (window._undoIdx > 0 && cur.patch) {
+        const prev = _applyPatchReverse(window._undoCurHtml, cur.patch);
+        window._undoBytes -= cur.bytes;
+        cur.patch = _diffHtml(prev, beforeHtml);
+        cur.bytes = _patchBytes(cur.patch);
+        window._undoBytes += cur.bytes;
+      }
+      window._undoCurHtml = beforeHtml;
+    }
+  }
+  const patch = _diffHtml(beforeHtml, afterHtml);
+  const bytes = _patchBytes(patch);
+  window._undoStates.push({
+    patch: patch,
+    sel: afterSel || null,
+    bytes: bytes,
+    typing: !!(meta && meta.typing),
+    inputType: (meta && meta.inputType) ? meta.inputType : '',
+    ts: (meta && meta.ts) ? meta.ts : 0
+  });
+  window._undoIdx = window._undoStates.length - 1;
+  window._undoCurHtml = afterHtml;
+  window._undoBytes += bytes;
+  _trimUndoTimeline();
+}
+
+// Typing is snapshotted lazily: a keystroke only marks the run as pending; the
+// page is serialized once when the run ends (idle, a different kind of edit,
+// or any other command), instead of twice per key.
+function _flushTypingRun() {
+  const run = window._typingRun;
+  if (!run) return null;
+  if (run.timer) clearTimeout(run.timer);
+  window._typingRun = null;
+  const ed = document.getElementById('editor');
+  if (!ed) return null;
+  const cur = _currentHtml(ed);
+  if (cur !== window._lastSnapHtml) {
+    const curSel = _captureSelectionPath(ed);
+    _pushSnapshotUndo(window._lastSnapHtml, cur, run.beforeSel || window._lastSnapSel, curSel, {
+      typing: !run.step,
+      inputType: run.type,
+      ts: run.ts
+    });
+    window._lastSnapHtml = cur;
+    window._lastSnapSel = curSel;
+  }
+  return cur;
+}
+
+// A scripted edit (toolbar command, font size, ...) is one undo step of its own.
+// The page before it is already known (_lastSnapHtml), so nothing is serialized
+// here; the step is closed lazily like a typing run (idle, next edit, undo, save).
+function _openStep(type, beforeSel) {
+  _truncateRedoStates();
+  const run = { type: 'step:' + type, ts: Date.now(), beforeSel: beforeSel, timer: 0, step: true };
+  run.timer = setTimeout(_flushTypingRun, _TYPING_IDLE_MS);
+  window._typingRun = run;
+}
+
+function _scriptStep(type, fn) {
+  const ed = document.getElementById('editor');
+  if (!ed) { fn(); return; }
+  _syncPendingTypingSnapshot();
+  const beforeSel = _captureSelectionPath(ed);
+  window._inExecCmd = true;
+  try { fn(); } finally { window._inExecCmd = false; }
+  if (!_domIsClean()) _openStep(type, beforeSel);
+  bumpRevision(true);
+  window._selRev++;
+}
+
+// Bring the timeline up to date with the page; returns the page HTML.
+function _syncPendingTypingSnapshot() {
+  const ed = document.getElementById('editor');
+  if (!ed) return '';
+  const flushed = _flushTypingRun();
+  const cur = (flushed !== null) ? flushed : _currentHtml(ed);
+  if (cur !== window._lastSnapHtml) {
+    const curSel = _captureSelectionPath(ed);
+    _pushSnapshotUndo(window._lastSnapHtml, cur, window._lastSnapSel, curSel);
+    window._lastSnapHtml = cur;
+    window._lastSnapSel = curSel;
+  }
+  return cur;
+}
+
+function computeWordCountFast(root) {
+  if (!root) return 0;
+  let count = 0;
+  let inWord = false;
+  function walk(node) {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      const nt = child.nodeType;
+      if (nt === 3) {
+        const s = child.nodeValue;
+        for (let i = 0, len = s.length; i < len; i++) {
+          const c = s.charCodeAt(i);
+          if (c <= 32 || c === 160 || c === 8203) {
+            inWord = false;
+          } else if (!inWord) {
+            inWord = true;
+            count++;
+          }
+        }
+      } else if (nt === 1) {
+        const tag = child.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        const blk = !!_BLOCK_TAGS[tag];
+        if (blk) inWord = false;
+        if (tag !== 'BR' && tag !== 'HR' && tag !== 'INPUT')
+          walk(child);
+        if (blk) inWord = false;
+      }
+    }
+  }
+  walk(root);
+  return count;
+}
 
 function getWordCount() {
-  const text = document.getElementById('editor').innerText || '';
-  return text.trim().split(/\s+/).filter(Boolean).length;
+  if (window._wordCountRev === window._monasteryRev)
+    return window._cachedWordCount;
+  const ed = document.getElementById('editor');
+  window._cachedWordCount = computeWordCountFast(ed);
+  window._wordCountRev = window._monasteryRev;
+  return window._cachedWordCount;
 }
 function syncTaskState(box) {
   if (!box) return;
@@ -121,6 +599,7 @@ function syncTaskState(box) {
   }
 }
 
+/* FORK:shoin-ledger BEGIN */
 /** One tick = every checkbox with the same data-ledger-id matches. */
 function syncSameLedgerId(source) {
   if (!source || window._syncingLedger) return;
@@ -132,27 +611,28 @@ function syncSameLedgerId(source) {
     document.querySelectorAll('#editor li.task input[type=checkbox][data-ledger-id]').forEach(function(box) {
       if (box === source) return;
       if (box.getAttribute('data-ledger-id') !== lid) return;
-      if (box.checked === checked) {
-        syncTaskState(box);
-        return;
-      }
-      box.checked = checked;
+      if (box.checked !== checked) box.checked = checked;
       syncTaskState(box);
     });
   } finally {
     window._syncingLedger = false;
   }
 }
+/* FORK:shoin-ledger END */
 
 function setContent(html) {
   window._loading = true;
-  document.getElementById('editor').innerHTML = html || '<p></p>';
+  const ed = document.getElementById('editor');
+  ed.innerHTML = html || '<p></p>';
   document.querySelectorAll('#editor li.task input[type=checkbox]').forEach(function(box) {
     box.checked = box.checked || box.hasAttribute('checked');
     syncTaskState(box);
   });
   window.monasteryDirty = false;
   window._loading = false;
+  _resetUndoTimeline(ed.innerHTML);
+  bumpRevision(false);
+  window._selRev++;
 }
 
 function escapeHtml(s) {
@@ -176,11 +656,358 @@ function insertChecklist() {
   } else {
     html = '<ul class="checklist">' + item('&#8203;') + '</ul>';
   }
-  document.execCommand('insertHTML', false, html);
-  if (!window._loading) window.monasteryDirty = true;
+  execCommand('insertHTML', html);
 }
+
+function insertTable(rows, cols, withHeader) {
+  const ed = document.getElementById('editor');
+  if (!ed) return false;
+  rows = Math.max(1, Math.min(50, parseInt(rows, 10) || 3));
+  cols = Math.max(1, Math.min(20, parseInt(cols, 10) || 3));
+  let html = '<table><tbody>';
+  for (let r = 0; r < rows; r++) {
+    html += '<tr>';
+    const tag = (withHeader && r === 0) ? 'th' : 'td';
+    for (let c = 0; c < cols; c++) {
+      html += '<' + tag + '>&nbsp;</' + tag + '>';
+    }
+    html += '</tr>';
+  }
+  html += '</tbody></table><p><br></p>';
+  ed.focus();
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !ed.contains(sel.anchorNode)) {
+    const range = document.createRange();
+    range.selectNodeContents(ed);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+  execCommand('insertHTML', html);
+  return true;
+}
+
+function _currentTableCell() {
+  const ed = document.getElementById('editor');
+  const sel = window.getSelection();
+  if (!ed || !sel || !sel.anchorNode) return null;
+  let n = sel.anchorNode;
+  if (n.nodeType === Node.TEXT_NODE) n = n.parentElement;
+  while (n && n !== ed) {
+    if (n.tagName === 'TD' || n.tagName === 'TH') return n;
+    n = n.parentElement;
+  }
+  return null;
+}
+
+function _focusCell(cell) {
+  if (!cell) return;
+  try {
+    const r = document.createRange();
+    r.selectNodeContents(cell);
+    r.collapse(true);
+    const s = window.getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+  } catch (e) {}
+}
+
+function _buildTableGrid(table) {
+  const rows = Array.from(table.rows);
+  const grid = [];
+  let maxCols = 0;
+  for (let r = 0; r < rows.length; r++) {
+    if (!grid[r]) grid[r] = [];
+    let col = 0;
+    const cells = Array.from(rows[r].cells);
+    for (let i = 0; i < cells.length; i++) {
+      while (grid[r][col]) col++;
+      const cell = cells[i];
+      const cs = Math.max(1, cell.colSpan || 1);
+      const rs = Math.max(1, cell.rowSpan || 1);
+      const entry = { cell: cell, originRow: r, originCol: col, colSpan: cs, rowSpan: rs };
+      for (let dr = 0; dr < rs; dr++) {
+        if (!grid[r + dr]) grid[r + dr] = [];
+        for (let dc = 0; dc < cs; dc++) {
+          grid[r + dr][col + dc] = entry;
+        }
+      }
+      col += cs;
+    }
+    if (col > maxCols) maxCols = col;
+  }
+  return { grid: grid, maxCols: maxCols, rowCount: rows.length };
+}
+
+function _commitTableReplace(table, newNodeOrHtml, focusRowIdx, focusColIdx) {
+  const ed = document.getElementById('editor');
+  if (!ed || !table || !table.parentNode) return false;
+  const beforeHtml = _syncPendingTypingSnapshot();
+  const beforeSel = _captureSelectionPath(ed);
+  const parent = table.parentNode;
+
+  if (!newNodeOrHtml) {
+    const fallbackFocus = table.nextElementSibling || table.previousElementSibling;
+    parent.removeChild(table);
+    // Remove any stray bare <br> direct children and ensure at least one clean <p> remains if editor is now empty
+    Array.from(ed.childNodes).forEach(function(n) {
+      if (n.nodeType === 1 && n.tagName === 'BR') ed.removeChild(n);
+    });
+    const hasContent = Array.from(ed.childNodes).some(function(n) {
+      return n.nodeType === 1 || (n.nodeType === 3 && n.nodeValue.trim().length > 0);
+    });
+    let targetEl = (fallbackFocus && ed.contains(fallbackFocus)) ? fallbackFocus : null;
+    if (!hasContent) {
+      const p = document.createElement('p');
+      p.innerHTML = '<br>';
+      ed.appendChild(p);
+      targetEl = p;
+    }
+    if (targetEl) {
+      ed.focus();
+      const r = document.createRange();
+      r.selectNodeContents(targetEl);
+      r.collapse(true);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+  } else {
+    let liveTable = null;
+    if (typeof newNodeOrHtml === 'string') {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = newNodeOrHtml;
+      liveTable = tmp.querySelector('table');
+    } else {
+      liveTable = newNodeOrHtml;
+    }
+    if (!liveTable) return false;
+    parent.replaceChild(liveTable, table);
+    liveTable.querySelectorAll('li.task input[type=checkbox]').forEach(function(box) {
+      box.checked = box.checked || box.hasAttribute('checked');
+      syncTaskState(box);
+    });
+    if (liveTable.rows.length > 0) {
+      const rIdx = Math.max(0, Math.min(focusRowIdx, liveTable.rows.length - 1));
+      const targetRow = liveTable.rows[rIdx];
+      if (targetRow && targetRow.cells.length > 0) {
+        const cIdx = Math.max(0, Math.min(focusColIdx, targetRow.cells.length - 1));
+        _focusCell(targetRow.cells[cIdx]);
+      }
+    }
+  }
+
+  const afterHtml = ed.innerHTML;
+  const afterSel = _captureSelectionPath(ed);
+  window._inBatchEdit = true;
+  _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel);
+  window._lastSnapHtml = afterHtml;
+  window._lastSnapSel = afterSel;
+  bumpRevision(true);
+  window._inBatchEdit = false;
+  window._selRev++;
+  return true;
+}
+
+function tableOp(op) {
+  const cell = _currentTableCell();
+  if (!cell) return false;
+  const row = cell.parentElement;
+  if (!row || row.tagName !== 'TR') return false;
+  const table = cell.closest('table');
+  if (!table) return false;
+
+  const origRowIdx = row.rowIndex;
+  const origCellIdx = cell.cellIndex;
+
+  if (op === 'deleteTable') {
+    return _commitTableReplace(table, '', 0, 0);
+  }
+
+  const clone = table.cloneNode(true);
+  const cloneCell = (clone.rows[origRowIdx] && clone.rows[origRowIdx].cells[origCellIdx])
+    ? clone.rows[origRowIdx].cells[origCellIdx] : null;
+  if (!cloneCell) return false;
+
+  const info = _buildTableGrid(clone);
+  const grid = info.grid;
+  const maxCols = Math.max(1, info.maxCols);
+  let targetRow = origRowIdx;
+  let targetCol = origCellIdx;
+  let targetColSpan = Math.max(1, cloneCell.colSpan || 1);
+  for (let c = 0; c < (grid[origRowIdx] ? grid[origRowIdx].length : 0); c++) {
+    const e = grid[origRowIdx][c];
+    if (e && e.cell === cloneCell && e.originRow === origRowIdx) {
+      targetCol = e.originCol;
+      targetColSpan = e.colSpan;
+      break;
+    }
+  }
+
+  if (op === 'addRowAbove' || op === 'addRowBelow') {
+    const refRow = clone.rows[targetRow];
+    const newRow = document.createElement('tr');
+    for (let c = 0; c < maxCols; c++) {
+      const td = document.createElement('td');
+      td.innerHTML = '&nbsp;';
+      newRow.appendChild(td);
+    }
+    if (op === 'addRowAbove') {
+      refRow.parentNode.insertBefore(newRow, refRow);
+      return _commitTableReplace(table, clone, targetRow, targetCol);
+    } else {
+      refRow.parentNode.insertBefore(newRow, refRow.nextSibling);
+      return _commitTableReplace(table, clone, targetRow + 1, targetCol);
+    }
+  }
+
+  if (op === 'deleteRow') {
+    if (info.rowCount <= 1) {
+      return _commitTableReplace(table, null, 0, 0);
+    }
+    clone.rows[targetRow].remove();
+    return _commitTableReplace(table, clone, Math.min(targetRow, clone.rows.length - 1), targetCol);
+  }
+
+  if (op === 'addColLeft' || op === 'addColRight') {
+    const insertCol = (op === 'addColLeft') ? targetCol : (targetCol + targetColSpan);
+    const expanded = new Set();
+    for (let r = 0; r < clone.rows.length; r++) {
+      const tr = clone.rows[r];
+      const rowGrid = grid[r] || [];
+      const isHeaderRow = tr.cells.length > 0 && tr.cells[0].tagName === 'TH';
+      const occupying = rowGrid[insertCol];
+      if (occupying && occupying.originCol < insertCol && occupying.originCol + occupying.colSpan > insertCol) {
+        if (!expanded.has(occupying.cell)) {
+          occupying.cell.colSpan = (occupying.cell.colSpan || 1) + 1;
+          expanded.add(occupying.cell);
+        }
+        continue;
+      }
+      // Find first DOM cell in this row whose logical originCol >= insertCol
+      let refDomCell = null;
+      let logicalEnd = 0;
+      for (let c = 0; c < rowGrid.length; c++) {
+        const e = rowGrid[c];
+        if (!e) continue;
+        logicalEnd = Math.max(logicalEnd, c + 1);
+        if (e.originRow === r && e.originCol >= insertCol && !refDomCell) {
+          refDomCell = e.cell;
+        }
+      }
+      // Pad ragged short rows up to insertCol so the new column aligns logically
+      if (!refDomCell && logicalEnd < insertCol) {
+        for (let p = logicalEnd; p < insertCol; p++) {
+          const pad = document.createElement(isHeaderRow ? 'th' : 'td');
+          pad.innerHTML = '&nbsp;';
+          tr.appendChild(pad);
+        }
+      }
+      const nc = document.createElement(isHeaderRow ? 'th' : 'td');
+      nc.innerHTML = '&nbsp;';
+      tr.insertBefore(nc, refDomCell);
+    }
+    return _commitTableReplace(table, clone, targetRow, insertCol);
+  }
+
+  if (op === 'deleteCol') {
+    if (maxCols <= 1) {
+      return _commitTableReplace(table, null, 0, 0);
+    }
+    const shrunk = new Set();
+    const toRemove = new Set();
+    for (let r = 0; r < clone.rows.length; r++) {
+      const rowGrid = grid[r] || [];
+      const e = rowGrid[targetCol];
+      if (!e) continue;
+      if (e.colSpan > 1) {
+        if (!shrunk.has(e.cell)) {
+          const nextSpan = e.colSpan - 1;
+          if (nextSpan <= 1) e.cell.removeAttribute('colspan');
+          else e.cell.colSpan = nextSpan;
+          shrunk.add(e.cell);
+        }
+      } else {
+        toRemove.add(e.cell);
+      }
+    }
+    toRemove.forEach(function(c) { c.remove(); });
+    Array.from(clone.rows).forEach(function(tr) {
+      if (tr.cells.length === 0) tr.remove();
+    });
+    if (clone.rows.length === 0) {
+      return _commitTableReplace(table, null, 0, 0);
+    }
+    return _commitTableReplace(table, clone, Math.min(targetRow, clone.rows.length - 1), Math.max(0, targetCol - 1));
+  }
+
+  return false;
+}
+function _stepUndoTimeline(dir) {
+  const ed = document.getElementById('editor');
+  let html;
+  let target;
+  if (dir < 0) {
+    const cur = window._undoStates[window._undoIdx];
+    html = _applyPatchReverse(window._undoCurHtml, cur.patch);
+    window._undoIdx--;
+    target = window._undoStates[window._undoIdx];
+  } else {
+    target = window._undoStates[window._undoIdx + 1];
+    html = _applyPatchForward(window._undoCurHtml, target.patch);
+    window._undoIdx++;
+  }
+  window._undoCurHtml = html;
+  window._inUndoRedo = true;
+  _restoreSnapshotHtml(html, target.sel);
+  const actual = ed ? ed.innerHTML : html;
+  window._lastSnapHtml = (actual === html) ? html : actual;
+  window._lastSnapSel = target.sel || null;
+  bumpRevision(true);
+  window._inUndoRedo = false;
+  window._selRev++;
+}
+
 function execCommand(cmd, val) {
-  document.execCommand(cmd, false, val);
+  const ed = document.getElementById('editor');
+  if (cmd === 'undo') {
+    _syncPendingTypingSnapshot();
+    if (window._undoIdx > 0) {
+      _stepUndoTimeline(-1);
+      return;
+    }
+    window._inUndoRedo = true;
+    document.execCommand('undo', false, val);
+    if (ed) {
+      window._lastSnapHtml = ed.innerHTML;
+      window._lastSnapSel = _captureSelectionPath(ed);
+    }
+    bumpRevision(true);
+    window._inUndoRedo = false;
+    window._selRev++;
+    return;
+  }
+  if (cmd === 'redo') {
+    if (window._typingRun || (ed && !_domIsClean())) {
+      // New edits since the last step: they already discarded the redo branch.
+      _syncPendingTypingSnapshot();
+    }
+    if (window._undoIdx >= 0 && window._undoIdx + 1 < window._undoStates.length) {
+      _stepUndoTimeline(1);
+      return;
+    }
+    window._inUndoRedo = true;
+    document.execCommand('redo', false, val);
+    if (ed) {
+      window._lastSnapHtml = ed.innerHTML;
+      window._lastSnapSel = _captureSelectionPath(ed);
+    }
+    bumpRevision(true);
+    window._inUndoRedo = false;
+    window._selRev++;
+    return;
+  }
+  _scriptStep(cmd, function() { document.execCommand(cmd, false, val); });
 }
 function markClean() {
   window.monasteryDirty = false;
@@ -189,9 +1016,288 @@ function isDirty() {
   return !!window.monasteryDirty;
 }
 
+function _escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function _needleToPattern(needle) {
+  const norm = String(needle).replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
+  // Whitespace-only needles without explicit newlines must never match synthetic \n block boundaries.
+  if (norm.indexOf('\n') < 0 && norm.trim().length === 0) {
+    return _escapeRegex(norm);
+  }
+  const m = /^([ ]*)([\s\S]*?)([ ]*)$/.exec(norm);
+  const lead = m ? m[1] : '';
+  const core = m ? m[2] : norm;
+  const trail = m ? m[3] : '';
+  const corePat = _escapeRegex(core).replace(/ +/g, function(spaces) {
+    return spaces.length === 1 ? '[ \\n]+' : '[ \\n]{' + spaces.length + ',}';
+  });
+  return _escapeRegex(lead) + corePat + _escapeRegex(trail);
+}
+
+function _buildTextMap(root) {
+  // Built from parts and joined once: reading the last char of a growing
+  // string flattens it on every text node, which was quadratic on long books.
+  const segments = [];
+  const parts = [];
+  let len = 0;
+  let lastCode = -1;
+  let needBlockSep = false;
+  const addSep = function() {
+    segments.push({ node: null, start: len, end: len + 1 });
+    parts.push('\n');
+    len += 1;
+    lastCode = 10;
+  };
+  function walk(node) {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      const nt = child.nodeType;
+      if (nt === 3) {
+        const raw = child.nodeValue;
+        if (!raw) continue;
+        const val = raw.replace(/\u00a0/g, ' ');
+        if (needBlockSep && len > 0 && lastCode !== 10)
+          addSep();
+        needBlockSep = false;
+        const start = len;
+        parts.push(val);
+        len += val.length;
+        lastCode = val.charCodeAt(val.length - 1);
+        segments.push({ node: child, start: start, end: len });
+      } else if (nt === 1) {
+        const tag = child.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (tag === 'BR') {
+          addSep();
+          needBlockSep = false;
+          continue;
+        }
+        const blk = !!_BLOCK_TAGS[tag];
+        if (blk && len > 0)
+          needBlockSep = true;
+        if (tag !== 'HR' && tag !== 'INPUT')
+          walk(child);
+        if (blk && len > 0)
+          needBlockSep = true;
+      }
+    }
+  }
+  walk(root);
+  return { text: parts.join(''), segments: segments };
+}
+
+function _offsetToPoint(segments, offset, isEnd) {
+  // Segments are contiguous and sorted by start: binary search (was a linear
+  // scan per match, which made Replace All quadratic on long documents).
+  let lo = 0, hi = segments.length - 1, found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const st = segments[mid].start;
+    if (isEnd ? (st < offset) : (st <= offset)) { found = mid; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  if (found < 0) return null;
+  const seg = segments[found];
+  if (!isEnd) {
+    if (!(offset >= seg.start && offset < seg.end) || !seg.node) return null;
+    return { node: seg.node, offset: offset - seg.start, segIdx: found };
+  }
+  if (!(offset > seg.start && offset <= seg.end) || !seg.node) return null;
+  return { node: seg.node, offset: Math.min(seg.node.nodeValue.length, offset - seg.start), segIdx: found };
+}
+
+function _collectMatches(root, needle, matchCase) {
+  const matches = [];
+  if (!root || !needle) return matches;
+  const map = _buildTextMap(root);
+  if (!map.text) return matches;
+  const re = new RegExp(_needleToPattern(needle), matchCase ? 'g' : 'gi');
+  let m;
+  while ((m = re.exec(map.text)) !== null) {
+    if (m[0].length === 0) {
+      re.lastIndex++;
+      continue;
+    }
+    const startPt = _offsetToPoint(map.segments, m.index, false);
+    const endPt = _offsetToPoint(map.segments, m.index + m[0].length, true);
+    if (!startPt || !endPt) continue;
+    if (endPt.segIdx < startPt.segIdx) continue;
+    if (endPt.segIdx === startPt.segIdx && endPt.offset <= startPt.offset) continue;
+    let hasTextChars = false;
+    for (let si = startPt.segIdx; si <= endPt.segIdx; si++) {
+      const seg = map.segments[si];
+      if (seg && seg.node && seg.end > seg.start) {
+        hasTextChars = true;
+        break;
+      }
+    }
+    if (!hasTextChars) continue;
+    const candidate = {
+      startNode: startPt.node,
+      startOffset: startPt.offset,
+      endNode: endPt.node,
+      endOffset: endPt.offset
+    };
+    // A start point always has a character after it in its own text node, so
+    // the range cannot be collapsed; no throwaway live Range per match.
+    matches.push(candidate);
+  }
+  return matches;
+}
+
+function _matchToRange(m) {
+  const range = document.createRange();
+  range.setStart(m.startNode, m.startOffset);
+  range.setEnd(m.endNode, m.endOffset);
+  return range;
+}
+
+function _selectMatch(m) {
+  const range = _matchToRange(m);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  try {
+    const el = m.startNode.parentElement;
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  } catch (e) {}
+}
+
+function findAndSelect(needle, backward, matchCase) {
+  const ed = document.getElementById('editor');
+  if (!ed || !needle) return { found: false, index: 0, total: 0 };
+  const matches = _collectMatches(ed, needle, !!matchCase);
+  if (!matches.length) return { found: false, index: 0, total: 0 };
+
+  const sel = window.getSelection();
+  let curRange = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0) : null;
+  if (curRange && !ed.contains(curRange.startContainer))
+    curRange = null;
+
+  let chosen = backward ? matches.length - 1 : 0;
+  if (curRange) {
+    if (!backward) {
+      for (let i = 0; i < matches.length; i++) {
+        const mr = _matchToRange(matches[i]);
+        if (mr.compareBoundaryPoints(Range.START_TO_END, curRange) >= 0 &&
+            !(mr.compareBoundaryPoints(Range.START_TO_START, curRange) === 0 &&
+              mr.compareBoundaryPoints(Range.END_TO_END, curRange) === 0)) {
+          chosen = i;
+          break;
+        }
+      }
+    } else {
+      for (let i = matches.length - 1; i >= 0; i--) {
+        const mr = _matchToRange(matches[i]);
+        if (mr.compareBoundaryPoints(Range.END_TO_START, curRange) <= 0 &&
+            !(mr.compareBoundaryPoints(Range.START_TO_START, curRange) === 0 &&
+              mr.compareBoundaryPoints(Range.END_TO_END, curRange) === 0)) {
+          chosen = i;
+          break;
+        }
+      }
+    }
+  }
+  _selectMatch(matches[chosen]);
+  return { found: true, index: chosen + 1, total: matches.length };
+}
+
+function replaceCurrent(needle, replacement, matchCase) {
+  const ed = document.getElementById('editor');
+  if (!ed || !needle) return { replaced: 0, remaining: 0 };
+  const sel = window.getSelection();
+  const curRange = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0) : null;
+  const validCur = !!(curRange && !curRange.collapsed
+    && ed.contains(curRange.startContainer) && ed.contains(curRange.endContainer));
+  const curText = validCur
+    ? sel.toString().replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n') : '';
+  const eq = validCur && curText.length > 0
+    && new RegExp('^' + _needleToPattern(needle) + '$', matchCase ? '' : 'i').test(curText);
+  if (!eq) {
+    const hit = findAndSelect(needle, false, matchCase);
+    if (!hit.found) return { replaced: 0, remaining: 0 };
+  }
+  if (!sel || sel.rangeCount === 0 || sel.getRangeAt(0).collapsed)
+    return { replaced: 0, remaining: 0 };
+  ed.focus();
+  execCommand('insertText', replacement);
+  const next = findAndSelect(needle, false, matchCase);
+  return { replaced: 1, remaining: next.total, index: next.index };
+}
+
+function replaceAllText(needle, replacement, matchCase) {
+  const ed = document.getElementById('editor');
+  if (!ed || !needle) return { replaced: 0 };
+  const beforeHtml = _syncPendingTypingSnapshot();
+  const matches = _collectMatches(ed, needle, !!matchCase);
+  if (!matches.length) return { replaced: 0 };
+  const beforeSel = _captureSelectionPath(ed);
+  const rep = String(replacement == null ? '' : replacement);
+  let replaced = 0;
+  window._inBatchEdit = true;
+  // One pass, back to front. Matches inside a single text node are grouped so
+  // each node's text is rebuilt once, however many matches it holds.
+  let i = matches.length - 1;
+  while (i >= 0) {
+    const m = matches[i];
+    if (m.startNode === m.endNode && m.startNode.nodeType === 3) {
+      const node = m.startNode;
+      const v = node.nodeValue;
+      const parts = [];
+      let tailStart = v.length;
+      while (i >= 0 && matches[i].startNode === node && matches[i].endNode === node) {
+        const mm = matches[i];
+        if (mm.endOffset > mm.startOffset && mm.endOffset <= tailStart) {
+          parts.push(v.slice(mm.endOffset, tailStart), rep);
+          tailStart = mm.startOffset;
+          replaced++;
+        }
+        i--;
+      }
+      parts.push(v.slice(0, tailStart));
+      parts.reverse();
+      node.nodeValue = parts.join('');
+      continue;
+    }
+    if (m.startNode.nodeType === 3) {
+      const tailRange = document.createRange();
+      tailRange.setStart(m.startNode, m.startNode.nodeValue.length);
+      tailRange.setEnd(m.endNode, m.endOffset);
+      tailRange.deleteContents();
+      const v = m.startNode.nodeValue;
+      m.startNode.nodeValue = v.slice(0, m.startOffset) + rep;
+      replaced++;
+    } else {
+      const range = _matchToRange(m);
+      if (!range.collapsed) {
+        range.deleteContents();
+        range.insertNode(document.createTextNode(rep));
+        replaced++;
+      }
+    }
+    i--;
+  }
+  if (replaced > 0 && beforeSel)
+    _restoreSelectionPath(ed, beforeSel);
+  if (replaced > 0) {
+    const afterHtml = ed.innerHTML;
+    const afterSel = _captureSelectionPath(ed) || beforeSel;
+    _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel);
+    window._lastSnapHtml = afterHtml;
+    window._lastSnapSel = afterSel;
+  }
+  bumpRevision(true);
+  window._inBatchEdit = false;
+  window._selRev++;
+  return { replaced: replaced };
+}
+
 function applyTheme(t) {
   if (!t) return;
   const root = document.documentElement;
+  Array.from(root.classList).forEach(function(c) { if (c.indexOf('theme-') === 0) root.classList.remove(c); });
+  if (t.id) root.classList.add('theme-' + t.id);
   const desk = t.desk || t.pageBg || '#3C2F2F';
   const pageBg = t.pageAsObject ? (t.pageBg || '#F5E8C7') : desk;
   root.style.setProperty('--desk', desk);
@@ -221,16 +1327,69 @@ function applyTheme(t) {
   }
 }
 
-function applyFontSize(pt) {
+function isFontSizeMarker(value) {
+  if (!value) return false;
+  const v = String(value).toLowerCase();
+  return v === 'xxx-large' || v === 'xx-large' || v === '7';
+}
+
+function containingBlock(node) {
+  const editor = document.getElementById('editor');
+  let n = node;
+  if (n && n.nodeType === Node.TEXT_NODE)
+    n = n.parentElement;
+  while (n && n !== editor) {
+    const t = n.tagName;
+    if (t === 'P' || t === 'DIV' || t === 'H1' || t === 'H2' || t === 'H3' ||
+        t === 'H4' || t === 'H5' || t === 'H6' || t === 'LI' || t === 'TD')
+      return n;
+    n = n.parentElement;
+  }
+  return editor;
+}
+
+function topSelectionTargets() {
   const editor = document.getElementById('editor');
   const sel = window.getSelection();
-  if (!editor || !sel || sel.rangeCount === 0)
-    return;
-  const anchor = sel.anchorNode;
-  if (anchor === editor || (anchor && !editor.contains(anchor)))
-    return;
-  document.execCommand('styleWithCSS', false, true);
-  document.execCommand('fontSize', false, '7');
+  if (!sel || sel.rangeCount === 0)
+    return editor ? [containingBlock(editor)] : [];
+  const range = sel.getRangeAt(0);
+  if (range.collapsed)
+    return [containingBlock(range.startContainer)];
+  // The outermost elements the range touches are exactly the editor's top-level
+  // element children that intersect it. range.intersectsNode costs O(siblings) per
+  // call, so testing every child was quadratic (80+ ms on a 3 MB book, seconds on
+  // Select All). Instead find the first and last top-level node the range reaches
+  // by walking up from its ends, and take the elements in between.
+  const nodes = editor.childNodes;
+  const topIndex = function(node, offset, isEnd) {
+    if (node === editor) return isEnd ? offset - 1 : offset;
+    let n = node;
+    while (n && n.parentNode !== editor) n = n.parentNode;
+    return n ? Array.prototype.indexOf.call(nodes, n) : -1;
+  };
+  const first = topIndex(range.startContainer, range.startOffset, false);
+  const last = topIndex(range.endContainer, range.endOffset, true);
+  const hits = [];
+  if (first >= 0 && last >= first) {
+    for (let i = first; i <= last && i < nodes.length; i++) {
+      if (nodes[i].nodeType === 1) hits.push(nodes[i]);
+    }
+    return hits;
+  }
+  const kids = editor.children;
+  for (let i = 0; i < kids.length; i++) {
+    try {
+      if (range.intersectsNode(kids[i]))
+        hits.push(kids[i]);
+    } catch (e) {}
+  }
+  return hits;
+}
+
+function convertFontSizeMarkers(pt) {
+  const editor = document.getElementById('editor');
+  if (!editor) return;
   editor.querySelectorAll('font[size="7"]').forEach(function(fontEl) {
     const span = document.createElement('span');
     span.style.fontSize = pt + 'pt';
@@ -239,7 +1398,209 @@ function applyFontSize(pt) {
     if (fontEl.parentNode)
       fontEl.parentNode.replaceChild(span, fontEl);
   });
-  window.monasteryDirty = true;
+  editor.querySelectorAll('font, span[style*="large"], span[size]').forEach(function(el) {
+    const inline = el.style ? el.style.fontSize : '';
+    const attr = el.getAttribute('size');
+    if (isFontSizeMarker(inline) || isFontSizeMarker(attr)) {
+      if (el.tagName === 'FONT') {
+        const span = document.createElement('span');
+        span.style.fontSize = pt + 'pt';
+        while (el.firstChild)
+          span.appendChild(el.firstChild);
+        if (el.parentNode)
+          el.parentNode.replaceChild(span, el);
+      } else {
+        el.style.fontSize = pt + 'pt';
+      }
+    }
+  });
+}
+
+function applyInlineToSelection(prop, value) {
+  const editor = document.getElementById('editor');
+  const targets = topSelectionTargets();
+  const cssName = (prop === 'fontSize') ? 'font-size' : 'font-family';
+  targets.forEach(function(el) {
+    if (!el || (editor && !editor.contains(el) && el !== editor))
+      return;
+    if (el === editor)
+      return;
+    el.style[prop] = value;
+    el.querySelectorAll('*').forEach(function(d) {
+      if (d.style && d.style[prop])
+        d.style.removeProperty(cssName);
+    });
+  });
+}
+
+function applyFontSize(pt) {
+  _scriptStep('fontSize', function() {
+    document.execCommand('styleWithCSS', false, true);
+    document.execCommand('fontSize', false, '7');
+    convertFontSizeMarkers(pt);
+    applyInlineToSelection('fontSize', pt + 'pt');
+  });
+}
+
+function applyFontFamily(name) {
+  _scriptStep('fontName', function() {
+    document.execCommand('styleWithCSS', false, true);
+    document.execCommand('fontName', false, name);
+    applyInlineToSelection('fontFamily', name);
+  });
+}
+
+function _nodeInList(node, editor) {
+  let n = node;
+  if (n && n.nodeType === Node.TEXT_NODE)
+    n = n.parentElement;
+  while (n && n !== editor) {
+    const tag = n.tagName;
+    if (tag === 'LI' || tag === 'UL' || tag === 'OL')
+      return true;
+    n = n.parentElement;
+  }
+  return false;
+}
+
+function _isAtStartOfNode(container, offset, ancestor) {
+  if (offset !== 0) return false;
+  let cur = container;
+  while (cur && cur !== ancestor) {
+    if (cur.previousSibling) return false;
+    cur = cur.parentNode;
+  }
+  return cur === ancestor;
+}
+
+function _topLevelSelectedNodes(ed, range) {
+  const out = [];
+  if (!ed || !range) return out;
+  if (range.collapsed) {
+    let n = range.startContainer;
+    if (n === ed) {
+      const ch = ed.childNodes[range.startOffset] || ed.childNodes[range.startOffset - 1];
+      if (ch) out.push(ch);
+      return out;
+    }
+    while (n && n.parentNode !== ed) n = n.parentNode;
+    if (n) out.push(n);
+    return out;
+  }
+  const children = Array.from(ed.childNodes);
+  for (let i = 0; i < children.length; i++) {
+    const ch = children[i];
+    if (ch.nodeType === 3 && !ch.nodeValue.trim()) continue;
+    let intersects = false;
+    try {
+      intersects = range.intersectsNode(ch);
+    } catch (e) {
+      intersects = false;
+    }
+    if (!intersects) continue;
+    if (_isAtStartOfNode(range.endContainer, range.endOffset, ch)) continue;
+    if (range.startContainer === ch && range.startOffset === (ch.nodeType === 3 ? ch.nodeValue.length : ch.childNodes.length))
+      continue;
+    out.push(ch);
+  }
+  return out;
+}
+
+function applyBlockStyle(tag) {
+  const t = String(tag || 'p').toLowerCase();
+  if (t !== 'p' && t !== 'h1' && t !== 'h2' && t !== 'h3') return false;
+  const ed = document.getElementById('editor');
+  if (!ed) return false;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return false;
+  const origRange = sel.getRangeAt(0);
+  if (!ed.contains(origRange.commonAncestorContainer)) return false;
+
+  const wasCollapsed = origRange.collapsed;
+  const topNodes = _topLevelSelectedNodes(ed, origRange);
+  if (!topNodes.length) return false;
+
+  const skipTags = { UL:1, OL:1, TABLE:1, HR:1 };
+  const styleableTags = { P:1, DIV:1, H1:1, H2:1, H3:1, H4:1, H5:1, H6:1, BLOCKQUOTE:1 };
+
+  const beforeHtml = _syncPendingTypingSnapshot();
+  const beforeSel = _captureSelectionPath(ed);
+  let eligibleCount = 0;
+  let changed = false;
+  const styledEls = [];
+
+  for (let i = 0; i < topNodes.length; i++) {
+    const node = topNodes[i];
+    if (node.nodeType === 1) {
+      const upper = node.tagName;
+      if (skipTags[upper]) continue;
+      if (!styleableTags[upper]) continue;
+      eligibleCount++;
+      if (upper.toLowerCase() === t) {
+        styledEls.push(node);
+        continue;
+      }
+      const rep = document.createElement(t);
+      const st = node.getAttribute('style');
+      if (st) rep.setAttribute('style', st);
+      while (node.firstChild) rep.appendChild(node.firstChild);
+      ed.replaceChild(rep, node);
+      styledEls.push(rep);
+      changed = true;
+    } else if (node.nodeType === 3 && node.nodeValue.trim().length > 0) {
+      eligibleCount++;
+      const rep = document.createElement(t);
+      ed.insertBefore(rep, node);
+      rep.appendChild(node);
+      styledEls.push(rep);
+      changed = true;
+    }
+  }
+
+  if (eligibleCount === 0) return false;
+
+  if (styledEls.length > 0) {
+    ed.focus();
+    const newRange = document.createRange();
+    if (wasCollapsed && styledEls.length === 1) {
+      newRange.selectNodeContents(styledEls[0]);
+      newRange.collapse(true);
+    } else {
+      newRange.setStart(styledEls[0], 0);
+      const last = styledEls[styledEls.length - 1];
+      newRange.setEnd(last, last.childNodes.length);
+    }
+    sel.removeAllRanges();
+    sel.addRange(newRange);
+  }
+
+  if (changed) {
+    const afterHtml = ed.innerHTML;
+    const afterSel = _captureSelectionPath(ed);
+    window._inBatchEdit = true;
+    _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel);
+    window._lastSnapHtml = afterHtml;
+    window._lastSnapSel = afterSel;
+    bumpRevision(true);
+    window._inBatchEdit = false;
+    window._selRev++;
+  }
+  return true;
+}
+
+function getSelectionBlockTag() {
+  const ed = document.getElementById('editor');
+  const el = selectionFontElement();
+  let n = el;
+  while (n && n !== ed) {
+    const t = n.tagName;
+    if (t === 'H1' || t === 'H2' || t === 'H3')
+      return t.toLowerCase();
+    if (t === 'P' || t === 'DIV' || t === 'LI')
+      return 'p';
+    n = n.parentElement;
+  }
+  return 'p';
 }
 
 function parseFontFamilyTokens(stack) {
@@ -311,9 +1672,22 @@ function styleProbeElement(el) {
   return inner || el;
 }
 
-function fontInfoFromElement(el) {
+function caretFontElement() {
+  const editor = document.getElementById('editor');
+  const el = selectionFontElement();
+  if (!el || el === editor) return editor;
+  let n = el;
+  while (n && n !== editor) {
+    if (n.style && (n.style.fontFamily || n.style.fontSize))
+      return n;
+    n = n.parentElement;
+  }
+  return el;
+}
+
+function fontInfoFromElement(el, probeDescendants) {
   const info = { family: '', pt: 0 };
-  const probe = styleProbeElement(el);
+  const probe = probeDescendants ? styleProbeElement(el) : el;
   if (!probe) return info;
   try {
     const cs = getComputedStyle(probe);
@@ -330,14 +1704,28 @@ function fontInfoFromElement(el) {
 }
 
 function getSelectionFont() {
-  return fontInfoFromElement(selectionFontElement());
+  const info = fontInfoFromElement(caretFontElement(), false);
+  info.block = getSelectionBlockTag();
+  return info;
+}
+
+function pollEditorSnapshot(wantSel) {
+  const wc = getWordCount();
+  const dirty = !!window.monasteryDirty;
+  const rev = window._monasteryRev;
+  let sel = null;
+  if (wantSel && window._selRev !== window._lastPolledSelRev) {
+    window._lastPolledSelRev = window._selRev;
+    sel = getSelectionFont();
+  }
+  return [wc, dirty, rev, sel];
 }
 
 function getHeadingFont() {
   const editor = document.getElementById('editor');
   const heading = editor ? editor.querySelector('h1, h2, h3, h4, h5, h6') : null;
   const probe = heading ? styleProbeElement(heading) : editor;
-  const info = fontInfoFromElement(probe);
+  const info = fontInfoFromElement(probe, !!heading);
   info.found = !!heading;
   if (probe && probe.nodeType === Node.ELEMENT_NODE) {
     try {
@@ -348,7 +1736,7 @@ function getHeadingFont() {
       sel.addRange(range);
     } catch (e) {}
   }
-  const caret = fontInfoFromElement(selectionFontElement());
+  const caret = fontInfoFromElement(caretFontElement(), false);
   info.caretFamily = caret.family;
   info.caretPt = caret.pt;
   return info;
@@ -380,15 +1768,14 @@ function sanitizePasted(root) {
         continue;
       }
       const checked = node.checked || node.hasAttribute('checked');
-      const ledgerId = node.getAttribute('data-ledger-id');
+      const ledgerId = node.getAttribute('data-ledger-id'); /* FORK:shoin-ledger */
       while (node.attributes.length)
         node.removeAttribute(node.attributes[0].name);
       node.setAttribute('type', 'checkbox');
       node.setAttribute('contenteditable', 'false');
       if (checked)
         node.setAttribute('checked', '');
-      if (ledgerId)
-        node.setAttribute('data-ledger-id', ledgerId);
+      if (ledgerId) node.setAttribute('data-ledger-id', ledgerId); /* FORK:shoin-ledger */
       continue;
     }
     const keepChecklist = node.tagName === 'UL' && node.classList.contains('checklist');
@@ -418,31 +1805,84 @@ function sanitizePasted(root) {
 
 (function setupEditor() {
   const ed = document.getElementById('editor');
-  const mark = function() { if (!window._loading) window.monasteryDirty = true; };
-  ed.addEventListener('input', mark);
-  ed.addEventListener('keyup', mark);
-  ed.addEventListener('click', function(e) {
-    if (!e.target || !e.target.matches || !e.target.matches('input[type=checkbox]'))
+  _domObserver = new MutationObserver(function() { _domTouched = true; });
+  _domObserver.observe(ed, { subtree: true, childList: true, attributes: true, characterData: true });
+  _resetUndoTimeline(ed.innerHTML);
+  ed.addEventListener('beforeinput', function(e) {
+    if (window._inUndoRedo || window._inBatchEdit || window._inExecCmd)
       return;
-    if (window._syncingLedger) return;
-    syncTaskState(e.target);
-    // visual siblings now; ledger fires on change only (once)
-    syncSameLedgerId(e.target);
-    if (!window._loading) window.monasteryDirty = true;
+    const itype = (e && e.inputType) ? e.inputType : 'insertText';
+    const run = window._typingRun;
+    // A different kind of edit, or a pause, starts a new undo step. The page
+    // still holds the pre-input state here, which is the boundary we want.
+    if (run && (run.type !== itype || (Date.now() - run.ts) >= _TYPING_IDLE_MS))
+      _flushTypingRun();
+    if (!window._typingRun)
+      window._typingRun = { type: itype, ts: Date.now(), beforeSel: _captureSelectionPath(ed), timer: 0 };
   });
-  ed.addEventListener('change', function(e) {
+  const onUserInput = function(e) {
+    if (window._inUndoRedo || window._inBatchEdit || window._inExecCmd) {
+      bumpRevision(true);
+      return;
+    }
+    const itype = (e && e.inputType) ? e.inputType : 'insertText';
+    let run = window._typingRun;
+    if (!run) {
+      run = window._typingRun = { type: itype, ts: Date.now(), beforeSel: window._lastSnapSel, timer: 0 };
+    }
+    run.ts = Date.now();
+    if (run.timer) clearTimeout(run.timer);
+    // Edits that never fired beforeinput (execCommand, dispatched events) join the
+    // open run, or open one whose "before" is the last synced page.
+    run.timer = setTimeout(_flushTypingRun, _TYPING_IDLE_MS);
+    bumpRevision(true);
+  };
+  ed.addEventListener('input', onUserInput);
+  ed.addEventListener('keydown', function(e) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = (e.key || '').toLowerCase();
+      if (k === 'z' && !e.shiftKey) {
+        if (window._undoIdx > 0 || window._typingRun || !_domIsClean()) {
+          e.preventDefault();
+          execCommand('undo');
+        }
+      } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
+        if (window._undoIdx >= 0 && window._undoIdx + 1 < window._undoStates.length) {
+          e.preventDefault();
+          execCommand('redo');
+        }
+      }
+    }
+  });
+  ed.addEventListener('drop', function() { setTimeout(function() { onUserInput({ inputType: 'drop' }); }, 0); });
+  document.addEventListener('selectionchange', function() { window._selRev++; });
+  const handleCheckboxToggle = function(e) {
     if (!e.target || !e.target.matches || !e.target.matches('input[type=checkbox]'))
       return;
-    if (window._syncingLedger) return; // sibling sync — do not re-fire ledger
+    if (window._syncingLedger) return; /* FORK:shoin-ledger: sibling sync must not re-fire */
+    // A tick is its own undo step: close any typing run, tick, record the change.
     const box = e.target;
+    const beforeHtml = _syncPendingTypingSnapshot();
+    const beforeSel = _captureSelectionPath(ed);
     syncTaskState(box);
-    syncSameLedgerId(box);
-    if (!window._loading) window.monasteryDirty = true;
-    if (box.checked) {
+    syncSameLedgerId(box); /* FORK:shoin-ledger */
+    window._inBatchEdit = true;
+    const afterHtml = ed.innerHTML;
+    const afterSel = _captureSelectionPath(ed);
+    _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel);
+    window._lastSnapHtml = afterHtml;
+    window._lastSnapSel = afterSel;
+    bumpRevision(true);
+    window._inBatchEdit = false;
+    /* FORK:shoin-ledger BEGIN: ledger write-back fires once, on change, when ticked */
+    if (e.type === 'change' && box.checked) {
       const lid = box.getAttribute('data-ledger-id');
       if (lid) console.log('sho-ledger-check:' + lid);
     }
-  });
+    /* FORK:shoin-ledger END */
+  };
+  ed.addEventListener('click', handleCheckboxToggle);
+  ed.addEventListener('change', handleCheckboxToggle);
   ed.addEventListener('paste', function(e) {
     if (!e.clipboardData) return;
     const html = e.clipboardData.getData('text/html');
@@ -450,15 +1890,13 @@ function sanitizePasted(root) {
     if (!html && !text) return;
     e.preventDefault();
     if (!html) {
-      document.execCommand('insertText', false, text);
-      window.monasteryDirty = true;
+      execCommand('insertText', text);
       return;
     }
     const tmp = document.createElement('div');
     tmp.innerHTML = html;
     sanitizePasted(tmp);
-    document.execCommand('insertHTML', false, tmp.innerHTML || text);
-    window.monasteryDirty = true;
+    execCommand('insertHTML', tmp.innerHTML || text);
   });
 })();
 </script>
