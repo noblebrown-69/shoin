@@ -1,6 +1,6 @@
 --- a/editor.html
 +++ b/editor.html
-@@ -392,6 +392,27 @@
+@@ -574,6 +574,27 @@
    }
  }
  
@@ -28,7 +28,7 @@
  function setContent(html) {
    window._loading = true;
    const ed = document.getElementById('editor');
-@@ -1512,12 +1533,14 @@
+@@ -1723,12 +1744,14 @@
          continue;
        }
        const checked = node.checked || node.hasAttribute('checked');
@@ -43,10 +43,10 @@
        continue;
      }
      const keepChecklist = node.tagName === 'UL' && node.classList.contains('checklist');
-@@ -1609,11 +1632,20 @@
-   const handleCheckboxToggle = function(e) {
+@@ -1818,11 +1841,20 @@
      if (!e.target || !e.target.matches || !e.target.matches('input[type=checkbox]'))
        return;
+     _flushTypingRun();
 -    syncTaskState(e.target);
 +    if (window._syncingLedger) return; /* FORK:shoin-ledger: sibling sync must not re-fire */
 +    const box = e.target;
