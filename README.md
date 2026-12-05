@@ -17,18 +17,23 @@ Designed for Linux (Ubuntu/Mint), Shoin provides a clean interface for managing 
 - Single-file AppImage or tiny executable — truly portable
 - Warm, readable interface
 
+## What's new in 2.1.4
+
+- Public builds have no Hermes integration. `data-ledger-id` checkboxes still sync siblings in the document, and that sync still undoes as one step.
+- Same Windows portable build as 2.1.3: unzip `Shoin-2.1.4-windows-x86_64.zip` and run `Shoin.exe`.
+
 ## What's new in 2.1.3
 
 - **Windows build** — Shoin runs on Windows 10/11 (x64) as a portable folder: unzip `Shoin-2.1.3-windows-x86_64.zip` anywhere (Dropbox works) and run `Shoin.exe`. No installer, no admin rights, the VC++ runtime is included. `Docs/` lives next to the `.exe`.
 - Windows printing uses the standard Windows print dialog; Linux keeps its CUPS/`lp` path.
 - Windows-safe saves: DOCX is flushed and swapped in with an atomic NTFS replace.
-- The ledger checkbox write-back calls a Linux-side script, so on Windows it is skipped quietly (ticking still syncs matching boxes).
+- Ledger-ID checkbox sync (ticking one box ticks every box with the same ID) works on Windows as well.
 - Build it yourself with `build-windows.cmd` (portable MSVC 2022, Qt 6.4.2, vcpkg for zlib/minizip/hunspell).
 
 ## What's new in 2.1.2
 
 - Editor core updated to Monastery 2.1.2: a checkbox tick is its own exact undo step, and toolbar edits (bold, italic, font size and family) undo exactly in one step and cost almost nothing on big documents. Select All no longer stalls on very large documents.
-- Ledger-ID checkbox sync is unchanged: ticking one box still ticks every box with the same ledger ID, writes back once, and the whole tick (siblings included) undoes as one step.
+- Ledger-ID checkbox sync is unchanged: ticking one box still ticks every box with the same ledger ID, and the whole tick (siblings included) undoes as one step.
 
 ## What's new in 2.1.1
 
@@ -42,7 +47,7 @@ Designed for Linux (Ubuntu/Mint), Shoin provides a clean interface for managing 
 - **Tables** (Table menu): insert, add/delete rows and columns, delete table.
 - **Paragraph styles** (Style menu, Ctrl+Alt+0..3): Normal, Heading 1–3.
 - **Atomic saves** for HTML, DOCX, Markdown and autosaves. Symlinks and permissions are preserved, read-only files are refused, and a failed save never touches the original.
-- **Ledger checkboxes kept**: `data-ledger-id` checkboxes still sync siblings and fire one ledger write-back per tick, now inside the new undo handling.
+- **Ledger checkboxes kept**: `data-ledger-id` checkboxes still sync siblings, now inside the new undo handling.
 - `scripts/sync-monastery-editor.sh` keeps the shared editor files in step with Monastery (`--check`, `--sync`, `--record`). `tests/run-tests.sh` runs the ledger round trip, the save-safety checks and a `--listen` health check on a private display.
 
 ## Building from Source

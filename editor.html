@@ -1874,12 +1874,6 @@ function sanitizePasted(root) {
     window._lastSnapSel = afterSel;
     bumpRevision(true);
     window._inBatchEdit = false;
-    /* FORK:shoin-ledger BEGIN: ledger write-back fires once, on change, when ticked */
-    if (e.type === 'change' && box.checked) {
-      const lid = box.getAttribute('data-ledger-id');
-      if (lid) console.log('sho-ledger-check:' + lid);
-    }
-    /* FORK:shoin-ledger END */
   };
   ed.addEventListener('click', handleCheckboxToggle);
   ed.addEventListener('change', handleCheckboxToggle);

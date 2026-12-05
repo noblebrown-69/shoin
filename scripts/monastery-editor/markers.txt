@@ -1,9 +1,5 @@
 # file<TAB>required marker (fork hooks that a sync must never drop)
 editor.html	function syncSameLedgerId(source)
-editor.html	console.log('sho-ledger-check:' + lid)
 editor.html	node.setAttribute('data-ledger-id', ledgerId)
-MonasteryEditor.cpp	class MonasteryWebPage : public QWebEnginePage
-MonasteryEditor.cpp	m_webView->setPage(ledgerPage);
-MonasteryEditor.h	void ledgerCheckRequested(const QString &id);
 DocumentIo.cpp	data-ledger-id
 editor.html	_pushSnapshotUndo(

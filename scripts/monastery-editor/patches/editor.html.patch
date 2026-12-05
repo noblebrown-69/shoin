@@ -58,16 +58,3 @@
      window._inBatchEdit = true;
      const afterHtml = ed.innerHTML;
      const afterSel = _captureSelectionPath(ed);
-@@ -1848,6 +1874,12 @@
-     window._lastSnapSel = afterSel;
-     bumpRevision(true);
-     window._inBatchEdit = false;
-+    /* FORK:shoin-ledger BEGIN: ledger write-back fires once, on change, when ticked */
-+    if (e.type === 'change' && box.checked) {
-+      const lid = box.getAttribute('data-ledger-id');
-+      if (lid) console.log('sho-ledger-check:' + lid);
-+    }
-+    /* FORK:shoin-ledger END */
-   };
-   ed.addEventListener('click', handleCheckboxToggle);
-   ed.addEventListener('change', handleCheckboxToggle);
