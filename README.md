@@ -17,6 +17,11 @@ Designed for Linux (Ubuntu/Mint), Shoin provides a clean interface for managing 
 - Single-file AppImage or tiny executable — truly portable
 - Warm, readable interface
 
+## What's new in 2.1.2
+
+- Editor core updated to Monastery 2.1.2: a checkbox tick is its own exact undo step, and toolbar edits (bold, italic, font size and family) undo exactly in one step and cost almost nothing on big documents. Select All no longer stalls on very large documents.
+- Ledger-ID checkbox sync is unchanged: ticking one box still ticks every box with the same ledger ID, writes back once, and the whole tick (siblings included) undoes as one step.
+
 ## What's new in 2.1.1
 
 - Editor core updated to Monastery 2.1.1: undo stores only what changed (deep undo on big documents), typing no longer copies the whole page, Replace All is one fast pass and one undo step. Ledger-ID checkbox sync is unchanged.
