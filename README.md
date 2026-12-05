@@ -17,6 +17,14 @@ Designed for Linux (Ubuntu/Mint), Shoin provides a clean interface for managing 
 - Single-file AppImage or tiny executable — truly portable
 - Warm, readable interface
 
+## What's new in 2.1.3
+
+- **Windows build** — Shoin runs on Windows 10/11 (x64) as a portable folder: unzip `Shoin-2.1.3-windows-x86_64.zip` anywhere (Dropbox works) and run `Shoin.exe`. No installer, no admin rights, the VC++ runtime is included. `Docs/` lives next to the `.exe`.
+- Windows printing uses the standard Windows print dialog; Linux keeps its CUPS/`lp` path.
+- Windows-safe saves: DOCX is flushed and swapped in with an atomic NTFS replace.
+- The ledger checkbox write-back calls a Linux-side script, so on Windows it is skipped quietly (ticking still syncs matching boxes).
+- Build it yourself with `build-windows.cmd` (portable MSVC 2022, Qt 6.4.2, vcpkg for zlib/minizip/hunspell).
+
 ## What's new in 2.1.2
 
 - Editor core updated to Monastery 2.1.2: a checkbox tick is its own exact undo step, and toolbar edits (bold, italic, font size and family) undo exactly in one step and cost almost nothing on big documents. Select All no longer stalls on very large documents.
