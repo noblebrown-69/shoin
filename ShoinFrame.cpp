@@ -869,8 +869,6 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
                 requestListenQuit();
         });
     });
-    connect(m_editor, &MonasteryEditor::ledgerCheckRequested,
-            this, &ShoinFrame::onLedgerCheckRequested);
     connect(m_editor->webView()->page(), &QWebEnginePage::pdfPrintingFinished,
             this, &ShoinFrame::onPdfPrintingFinished);
 
@@ -2409,83 +2407,6 @@ bool ShoinFrame::saveMarkdownNow()
 }
 
 
-void ShoinFrame::onLedgerCheckRequested(const QString &id)
-{
-    static const QRegularExpression idRe(QStringLiteral("^[A-Za-z0-9_-]+$"));
-    static QSet<QString> stampedThisSession;
-    const QString cleanId = id.trimmed();
-    if (cleanId.isEmpty() || !idRe.match(cleanId).hasMatch()) {
-        qWarning("ledger check: rejected id");
-        return;
-    }
-    if (stampedThisSession.contains(cleanId)) {
-        if (m_statusBar)
-            m_statusBar->showMessage(QStringLiteral("Done: %1 (already stamped)").arg(cleanId), 2000);
-        return;
-    }
-
-    const QString name = QFileInfo(m_currentFilePath).fileName();
-    static const QRegularExpression dailyRe(
-        QStringLiteral("^(\\d{4}-\\d{2}-\\d{2})\\s+Daily\\.html$"),
-        QRegularExpression::CaseInsensitiveOption);
-    const QRegularExpressionMatch m = dailyRe.match(name);
-    if (!m.hasMatch()) {
-        qWarning("ledger check: current file is not a dated Daily.html (%s)",
-                 qPrintable(name));
-        // Quiet: non-Daily ticks (WEEKEND etc.) — no statusBar spam
-        return;
-    }
-    const QString date = m.captured(1);
-
-#ifdef Q_OS_WIN
-    // The ledger write-back is a Linux-side script; on Windows tick-sync still works but
-    // there is nothing to call, so skip quietly instead of reporting a failure on every tick.
-    qInfo("ledger check skipped on Windows (%s)", qPrintable(cleanId));
-    return;
-#endif
-    auto *proc = new QProcess(this);
-    const QStringList args{
-        QStringLiteral("$HOME/.hermes/scripts/ledger"),
-        QStringLiteral("check"),
-        cleanId,
-        QStringLiteral("--date"),
-        date,
-        QStringLiteral("--note"),
-        QStringLiteral("Shoin checkbox"),
-    };
-    QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-                     this, [this, proc, cleanId](int code, QProcess::ExitStatus status) {
-        const QByteArray err = proc->readAllStandardError();
-        if (status != QProcess::NormalExit || code != 0) {
-            qWarning("ledger check failed for %s (exit %d): %s",
-                     qPrintable(cleanId), code, err.constData());
-            if (m_statusBar) {
-                const QString detail = QString::fromUtf8(err).trimmed();
-                m_statusBar->showMessage(
-                    QStringLiteral("Ledger fail %1%2")
-                        .arg(cleanId)
-                        .arg(detail.isEmpty() ? QString() : QStringLiteral(": ") + detail.left(80)),
-                    5000);
-            }
-        } else {
-            stampedThisSession.insert(cleanId);
-            if (m_statusBar)
-                m_statusBar->showMessage(QStringLiteral("Done: %1").arg(cleanId), 2500);
-        }
-        proc->deleteLater();
-    });
-    QObject::connect(proc, &QProcess::errorOccurred, this, [this, proc, cleanId](QProcess::ProcessError) {
-        qWarning("ledger check process error for %s: %s",
-                 qPrintable(cleanId), qPrintable(proc->errorString()));
-        if (m_statusBar) {
-            m_statusBar->showMessage(
-                QStringLiteral("Ledger fail %1: %2").arg(cleanId, proc->errorString()),
-                5000);
-        }
-        proc->deleteLater();
-    });
-    proc->start(QStringLiteral("python3"), args);
-}
 
 void ShoinFrame::emitListenHealth(const QString &openedPath)
 {
