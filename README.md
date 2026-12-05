@@ -19,7 +19,8 @@ Designed for Linux (Ubuntu/Mint), Shoin provides a clean interface for managing 
 
 ## What's new in 2.1.4
 
-- Public builds have no Hermes integration. `data-ledger-id` checkboxes still sync siblings in the document, and that sync still undoes as one step.
+- This `noble-hermes` tree keeps the Arsenal ledger write-back: ticking a `data-ledger-id` checkbox in a dated `Daily.html` calls `~/.hermes/scripts/ledger check`. Sibling sync is unchanged. Public `main` has no Hermes integration.
+- On Windows the write-back is skipped quietly; ticking still syncs matching boxes.
 - Same Windows portable build as 2.1.3: unzip `Shoin-2.1.4-windows-x86_64.zip` and run `Shoin.exe`.
 
 ## What's new in 2.1.3

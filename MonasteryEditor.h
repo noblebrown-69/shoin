@@ -56,6 +56,7 @@ signals:
     void ready(bool ok);
     void selectionFontChanged(const QString &family, int pt);
     void selectionStyleChanged(const QString &blockTag);
+    void ledgerCheckRequested(const QString &id); /* FORK:shoin-ledger */
 
 private:
     void considerHtmlCache(const QString &html);

@@ -111,6 +111,34 @@ static bool htmlLooksEmpty(const QString &html)
 }
 
 
+/* FORK:shoin-ledger BEGIN */
+class MonasteryWebPage : public QWebEnginePage {
+public:
+    explicit MonasteryWebPage(QObject *parent = nullptr) : QWebEnginePage(parent) {}
+    std::function<void(const QString &)> onLedgerCheck;
+
+protected:
+    void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel level,
+                                  const QString &message,
+                                  int lineNumber,
+                                  const QString &sourceID) override
+    {
+        Q_UNUSED(level);
+        Q_UNUSED(lineNumber);
+        Q_UNUSED(sourceID);
+        static const QString prefix = QStringLiteral("sho-ledger-check:");
+        if (!message.startsWith(prefix))
+            return;
+        const QString id = message.mid(prefix.size()).trimmed();
+        static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9_-]+$"));
+        if (id.isEmpty() || !re.match(id).hasMatch())
+            return;
+        if (onLedgerCheck)
+            onLedgerCheck(id);
+    }
+};
+/* FORK:shoin-ledger END */
+
 MonasteryEditor::MonasteryEditor(QWidget *parent) : QWidget(parent)
 {
     QVBoxLayout *layout = new QVBoxLayout(this);
@@ -119,6 +147,13 @@ MonasteryEditor::MonasteryEditor(QWidget *parent) : QWidget(parent)
 
     m_webView = new QWebEngineView(this);
 
+    /* FORK:shoin-ledger BEGIN */
+    auto *ledgerPage = new MonasteryWebPage(m_webView);
+    ledgerPage->onLedgerCheck = [this](const QString &id) {
+        emit ledgerCheckRequested(id);
+    };
+    m_webView->setPage(ledgerPage);
+    /* FORK:shoin-ledger END */
     QWebEnginePage *page = m_webView->page();
     QWebEngineSettings *settings = page->settings();
     settings->setAttribute(QWebEngineSettings::JavascriptEnabled, true);

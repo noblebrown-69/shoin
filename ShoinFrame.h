@@ -122,6 +122,7 @@ private:
     void requestListenQuit();
     void onPdfPrintingFinished(const QString &path, bool success);
     bool maybeStartListenPrint();
+    void onLedgerCheckRequested(const QString &id);
     void showFindReplace(bool replaceMode);
     void onFindNext(bool backward = false);
     void onReplaceCurrent();
