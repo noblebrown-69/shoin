@@ -2443,9 +2443,18 @@ void ShoinFrame::onLedgerCheckRequested(const QString &id)
     qInfo("ledger check skipped on Windows (%s)", qPrintable(cleanId));
     return;
 #endif
+    // Hermes root: $HERMES_HOME (a profile dir resolves to its root), else ~/.hermes.
+    QString hermesRoot = qEnvironmentVariable("HERMES_HOME");
+    if (!hermesRoot.isEmpty()) {
+        const QFileInfo hi(hermesRoot);
+        if (hi.dir().dirName() == QStringLiteral("profiles"))
+            hermesRoot = QDir(hi.dir().absolutePath() + QStringLiteral("/..")).absolutePath();
+    } else {
+        hermesRoot = QDir::homePath() + QStringLiteral("/.hermes");
+    }
     auto *proc = new QProcess(this);
     const QStringList args{
-        QStringLiteral("$HOME/.hermes/scripts/ledger"),
+        QDir(hermesRoot).filePath(QStringLiteral("scripts/ledger")),
         QStringLiteral("check"),
         cleanId,
         QStringLiteral("--date"),
