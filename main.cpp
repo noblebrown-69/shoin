@@ -121,6 +121,83 @@ static void applyLiteWebEngineFlags(int argc, char *argv[])
     qputenv("QTWEBENGINE_CHROMIUM_FLAGS", flags);
 }
 
+
+#ifdef SHOIN_USE_KATSUJI
+#include "MonasteryEditor.h"
+#include "checklist.h"
+#include <QKeyEvent>
+#include <QTemporaryDir>
+
+static int runKatsujiSelfTest(QApplication &app) {
+    int passed = 0, failed = 0;
+    auto chk = [&](bool cond, const char *name) {
+        if (cond) { ++passed; std::fprintf(stdout, "  [PASS] %s\n", name); }
+        else      { ++failed; std::fprintf(stdout, "  [FAIL] %s\n", name); }
+    };
+
+    std::fprintf(stdout, "=== Shoin %s (Katsuji backend) Self-Test ===\n", SHOIN_VERSION);
+    MonasteryEditor ed;
+    auto *ke = ed.katsujiEditor();
+    chk(ke != nullptr, "MonasteryEditor creates KatsujiEditorWidget");
+
+    const QString src = QStringLiteral(
+        "<h1>Daily</h1>"
+        "<ul class=\"checklist\">"
+        "<li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\" data-ledger-id=\"abc-1\" data-ledger-kind=\"todo\"><span>Task A</span></li>"
+        "<li class=\"task done\"><input type=\"checkbox\" contenteditable=\"false\" checked=\"\" data-ledger-id=\"abc-2\" data-ledger-kind=\"recurring\"><span>Task B</span></li>"
+        "</ul>");
+    ed.setHtml(src);
+    chk(!ed.isDirty() && ed.getWordCount() == 5, "setHtml loads cleanly without marking dirty and computes word count");
+
+    bool changedClean = true;
+    qint64 rev0 = -1;
+    ed.fetchHtmlIfDirtySince(0, [&](bool ch, qint64 r, const QString &) { changedClean = ch; rev0 = r; });
+    chk(!changedClean && rev0 == 0, "fetchHtmlIfDirtySince skips write when clean");
+
+    ke->moveCursor(QTextCursor::End);
+    QKeyEvent enterEv(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\n"));
+    QApplication::sendEvent(ke, &enterEv);
+    ke->insertPlainText(QStringLiteral("Task C"));
+    QKeyEvent tabEv(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier, QStringLiteral("\t"));
+    QApplication::sendEvent(ke, &tabEv);
+    QKeyEvent ctrlEnter(QEvent::KeyPress, Qt::Key_Return, Qt::ControlModifier);
+    QApplication::sendEvent(ke, &ctrlEnter);
+    QApplication::sendEvent(ke, &enterEv);
+    QApplication::sendEvent(ke, &enterEv);
+    QApplication::sendEvent(ke, &enterEv);
+    ke->insertPlainText(QStringLiteral("Notes"));
+    chk(ed.isDirty(), "Typing marks editor dirty");
+
+    const QString saved = ed.getHtml();
+    chk(saved.contains(QStringLiteral("data-ledger-id=\"abc-1\"")) &&
+        saved.contains(QStringLiteral("data-ledger-kind=\"recurring\"")) &&
+        saved.contains(QStringLiteral("<ul class=\"checklist\">")) &&
+        saved.contains(QStringLiteral("<p>Notes</p>")),
+        "Saved semantic HTML preserves ledger attrs, nested checklists, and exited paragraph");
+
+    int replCount = 0;
+    ed.replaceAll(QStringLiteral("Task"), QStringLiteral("Item"), true, [&](int n) { replCount = n; });
+    chk(replCount == 3 && ke->toPlainText().contains(QStringLiteral("Item A")), "replaceAll replaces all 3 occurrences");
+
+    ed.execCommand(QStringLiteral("undo"));
+    chk(ke->toPlainText().contains(QStringLiteral("Task A")), "Undo reverts replaceAll");
+
+    ed.applyTheme(themeForId(ThemeId::Neon));
+    QTemporaryDir td;
+    const QString pdfPath = td.filePath(QStringLiteral("test.pdf"));
+    bool pdfDone = false, pdfOk = false;
+    QObject::connect(&ed, &MonasteryEditor::pdfPrintingFinished, [&](const QString &, bool ok) {
+        pdfDone = true; pdfOk = ok;
+    });
+    ed.printToPdf(pdfPath, QPageLayout(QPageSize(QPageSize::Letter), QPageLayout::Portrait, QMarginsF(0.5,0.5,0.5,0.5), QPageLayout::Inch));
+    app.processEvents();
+    chk(pdfDone && pdfOk && QFileInfo(pdfPath).size() > 500, "printToPdf exports non-empty PDF and emits pdfPrintingFinished");
+
+    std::fprintf(stdout, "=== Shoin Katsuji Self-Test: %d passed, %d failed ===\n", passed, failed);
+    return failed == 0 ? 0 : 1;
+}
+#endif
+
 int main(int argc, char *argv[]) {
     // --version: print and exit before any GUI or display is touched.
     for (int i = 1; i < argc; ++i) {
@@ -153,6 +230,9 @@ int main(int argc, char *argv[]) {
     app.setOrganizationName("Shoin");
 
     const QStringList args = app.arguments();
+#ifdef SHOIN_USE_KATSUJI
+    if (args.contains(QStringLiteral("--self-test"))) return runKatsujiSelfTest(app);
+#endif
     const int conv = args.indexOf(QStringLiteral("--convert"));
     if (conv >= 0) {
         if (conv + 2 >= args.size()) {

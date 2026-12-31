@@ -1,12 +1,19 @@
 #ifndef MONASTERYEDITOR_H
 #define MONASTERYEDITOR_H
 
-#include <QWidget>
-#include <QWebEngineView>
-#include <QWebEnginePage>
+#include <QPageLayout>
 #include <QTimer>
+#include <QWidget>
 #include <functional>
 #include "Theme.h"
+
+#ifdef SHOIN_USE_KATSUJI
+#include "katsuji_editor_widget.h"
+#include "spell_checker.h"
+#else
+#include <QWebEngineView>
+#include <QWebEnginePage>
+#endif
 
 class QMenu;
 
@@ -23,7 +30,13 @@ public:
     int getWordCount();
     void refreshHighlighter();
 
+#ifdef SHOIN_USE_KATSUJI
+    katsuji::KatsujiEditorWidget* katsujiEditor() const { return m_editor; }
+#else
     QWebEngineView* webView() const { return m_webView; }
+#endif
+    void setMoveCheckedToBottom(bool enabled);
+    void printToPdf(const QString &filePath, const QPageLayout &layout);
     QMenu* createEditorContextMenu();
 
     void fetchHtml(const std::function<void(const QString &)> &callback);
@@ -56,8 +69,29 @@ signals:
     void ready(bool ok);
     void selectionFontChanged(const QString &family, int pt);
     void selectionStyleChanged(const QString &blockTag);
+    void pdfPrintingFinished(const QString &filePath, bool success);
 
 private:
+#ifdef SHOIN_USE_KATSUJI
+    void scheduleSpellcheck();
+    void runSpellcheck();
+    void updateSelectionSignals();
+    int computeWordCount() const;
+    QString currentBlockTag() const;
+
+    katsuji::KatsujiEditorWidget *m_editor = nullptr;
+    katsuji::SpellChecker m_spellChecker;
+    QTimer *m_spellTimer = nullptr;
+    bool m_loading = false;
+    qint64 m_rev = 0;
+    int m_cachedWordCount = 0;
+    QString m_cachedHtml;
+    QString m_cachedSelFamily;
+    int m_cachedSelPt = 0;
+    QString m_cachedSelBlock;
+    Theme m_currentTheme;
+    bool m_dirty = false;
+#else
     void considerHtmlCache(const QString &html);
     void pollEditorState();
     void pollSelectionFont();
@@ -71,7 +105,6 @@ private:
     int m_cachedSelPt = 0;
     QString m_cachedSelBlock;
     bool m_isLoaded = false;
-    // lite: pending content/theme applied on loadFinished; capped retry; revision-gated HTML pulls
     QString m_pendingHtml;
     bool m_hasPendingHtml = false;
     int m_setHtmlAttempts = 0;
@@ -82,6 +115,7 @@ private:
     void applyPendingHtml();
     void applyThemeNow(const Theme &theme);
     bool m_dirty = false;
+#endif
 };
 
 #endif // MONASTERYEDITOR_H

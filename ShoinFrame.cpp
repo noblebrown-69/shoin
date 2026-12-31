@@ -50,8 +50,10 @@
 #include <QInputDialog>
 #include <QSettings>
 #include <QEventLoop>
+#ifndef SHOIN_USE_KATSUJI
 #include <QWebEnginePage>
 #include <QWebEngineView>
+#endif
 #include <QStringConverter>
 #include <QSignalBlocker>
 #include <QCoreApplication>
@@ -454,7 +456,7 @@ static void listenLogPrinters()
     listenLog("printers", QString::number(printers.size()));
     listenLog("default_printer", def.isEmpty() ? QStringLiteral("(none)") : def);
     listenLog("has_brother", brother ? QStringLiteral("yes") : QStringLiteral("no"));
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) && !defined(SHOIN_USE_KATSUJI)
     listenLog("print_dialog", QStringLiteral("qt"));
 #else
     listenLog("print_dialog", printers.isEmpty() ? QStringLiteral("qt") : QStringLiteral("cups"));
@@ -629,8 +631,7 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
         QSettings s(QStringLiteral("Shoin"), QStringLiteral("Shoin"));
         s.setValue(QStringLiteral("moveCheckedToBottom"), on);
         if (m_editor)
-            m_editor->webView()->page()->runJavaScript(
-                QStringLiteral("setMoveCheckedToBottom(%1);").arg(on ? QStringLiteral("true") : QStringLiteral("false")));
+            m_editor->setMoveCheckedToBottom(on);
     });
     editMenu->addAction(m_moveCheckedAction);
     editMenu->addSeparator();
@@ -873,7 +874,7 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
         if (ok)
             applyTheme(m_currentTheme.themeId, false);
         if (ok && m_moveCheckedAction && m_moveCheckedAction->isChecked())
-            m_editor->webView()->page()->runJavaScript(QStringLiteral("setMoveCheckedToBottom(true);"));
+            m_editor->setMoveCheckedToBottom(true);
         if (!listenModeEnabled())
             return;
         QTimer::singleShot(250, this, [this]() {
@@ -886,7 +887,7 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
                 requestListenQuit();
         });
     });
-    connect(m_editor->webView()->page(), &QWebEnginePage::pdfPrintingFinished,
+    connect(m_editor, &MonasteryEditor::pdfPrintingFinished,
             this, &ShoinFrame::onPdfPrintingFinished);
 
     m_statusBar = new QStatusBar;
@@ -1218,12 +1219,12 @@ void ShoinFrame::onPrint() {
             return;
         if (!fileName.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive))
             fileName += QStringLiteral(".pdf");
-        m_editor->webView()->page()->printToPdf(fileName, layout);
+        m_editor->printToPdf(fileName, layout);
         m_statusBar->showMessage("Printing to file: " + fileName);
         return;
     }
 
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) && !defined(SHOIN_USE_KATSUJI)
     // Windows has no CUPS/lp: render the page straight to the chosen printer.
     {
         QWebEngineView *view = m_editor->webView();
@@ -1263,7 +1264,7 @@ void ShoinFrame::onPrint() {
     m_pendingLpPdf = tmpPath;
     m_pendingLpPrinter = printer.printerName();
     m_pendingLpCopies = qMax(1, printer.copyCount());
-    m_editor->webView()->page()->printToPdf(tmpPath, layout);
+    m_editor->printToPdf(tmpPath, layout);
     m_statusBar->showMessage("Printing...");
 }
 
@@ -1391,10 +1392,10 @@ bool ShoinFrame::maybeStartListenPrint()
         listenLog("pdf_print", ok ? QStringLiteral("success") : QStringLiteral("fail"));
         return false;
     }
-    if (!m_editor || !m_editor->webView() || !m_editor->webView()->page())
+    if (!m_editor)
         return false;
     m_listenPrintPending = true;
-    m_editor->webView()->page()->printToPdf(dest, defaultPrintPageLayout());
+    m_editor->printToPdf(dest, defaultPrintPageLayout());
     m_statusBar->showMessage("Printing to file: " + dest);
     return true;
 }
