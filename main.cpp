@@ -126,7 +126,9 @@ static void applyLiteWebEngineFlags(int argc, char *argv[])
 #include "MonasteryEditor.h"
 #include "checklist.h"
 #include <QKeyEvent>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
+#include <algorithm>
 
 static int runKatsujiSelfTest(QApplication &app) {
     int passed = 0, failed = 0;
@@ -192,6 +194,43 @@ static int runKatsujiSelfTest(QApplication &app) {
     ed.printToPdf(pdfPath, QPageLayout(QPageSize(QPageSize::Letter), QPageLayout::Portrait, QMarginsF(0.5,0.5,0.5,0.5), QPageLayout::Inch));
     app.processEvents();
     chk(pdfDone && pdfOk && QFileInfo(pdfPath).size() > 500, "printToPdf exports non-empty PDF and emits pdfPrintingFinished");
+
+
+    // Undo across checklist toggle
+    ed.setHtml(src);
+    ke->toggleChecklistBlock(1, false);
+    const bool toggledOn = katsuji::isChecklistDone(ke->document()->findBlockByNumber(1));
+    ke->undo();
+    const bool undoneOff = !katsuji::isChecklistDone(ke->document()->findBlockByNumber(1));
+    chk(toggledOn && undoneOff, "Undo reverts checklist toggle cleanly");
+
+    // 3 MB book stress test: measure typing latency
+    {
+        QString bigHtml;
+        bigHtml.reserve(3200000);
+        const QString para = QStringLiteral("<p>The quick brown fox jumps over the lazy dog in a quiet monastery garden beside the cedar hills and stone lanterns. </p>");
+        while (bigHtml.size() < 3000000) bigHtml += para;
+        QElapsedTimer loadT;
+        loadT.start();
+        ed.setHtml(bigHtml);
+        const qint64 loadMs = loadT.elapsed();
+
+        ke->moveCursor(QTextCursor::Start);
+        QVector<double> keyMs;
+        for (int i = 0; i < 20; ++i) {
+            QElapsedTimer kt;
+            kt.start();
+            QKeyEvent ev(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+            QApplication::sendEvent(ke, &ev);
+            keyMs.push_back(kt.nsecsElapsed() / 1e6);
+        }
+        std::sort(keyMs.begin(), keyMs.end());
+        const double medMs = keyMs[keyMs.size() / 2];
+        const double maxMs = keyMs.back();
+        std::fprintf(stdout, "  [PERF] 3MB book: load=%lld ms, typing median=%.2f ms, max=%.2f ms, words=%d\n",
+                     static_cast<long long>(loadMs), medMs, maxMs, ed.getWordCount());
+        chk(medMs < 50.0, "3 MB book stress: median typing latency < 50 ms");
+    }
 
     std::fprintf(stdout, "=== Shoin Katsuji Self-Test: %d passed, %d failed ===\n", passed, failed);
     return failed == 0 ? 0 : 1;

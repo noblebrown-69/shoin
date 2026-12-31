@@ -58,6 +58,17 @@ MonasteryEditor::MonasteryEditor(QWidget *parent) : QWidget(parent) {
     m_spellTimer->setInterval(300);
     connect(m_spellTimer, &QTimer::timeout, this, &MonasteryEditor::runSpellcheck);
 
+    m_wordCountTimer = new QTimer(this);
+    m_wordCountTimer->setSingleShot(true);
+    m_wordCountTimer->setInterval(400);
+    connect(m_wordCountTimer, &QTimer::timeout, this, [this]() {
+        const int wc = computeWordCount();
+        if (wc != m_cachedWordCount) {
+            m_cachedWordCount = wc;
+            emit wordCountChanged(wc);
+        }
+    });
+
     connect(m_editor, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
         QMenu *menu = createEditorContextMenu();
         if (menu) {
@@ -73,11 +84,7 @@ MonasteryEditor::MonasteryEditor(QWidget *parent) : QWidget(parent) {
             m_dirty = true;
             emit dirtyChanged(true);
         }
-        const int wc = computeWordCount();
-        if (wc != m_cachedWordCount) {
-            m_cachedWordCount = wc;
-            emit wordCountChanged(wc);
-        }
+        if (m_wordCountTimer) m_wordCountTimer->start();
         scheduleSpellcheck();
     });
 
@@ -91,13 +98,19 @@ MonasteryEditor::MonasteryEditor(QWidget *parent) : QWidget(parent) {
 }
 
 int MonasteryEditor::computeWordCount() const {
-    const QString text = m_editor ? m_editor->toPlainText() : QString();
-    static const QRegularExpression wordRe(QStringLiteral("\\S+"));
+    if (!m_editor || !m_editor->document()) return 0;
     int count = 0;
-    auto it = wordRe.globalMatch(text);
-    while (it.hasNext()) {
-        it.next();
-        ++count;
+    for (QTextBlock b = m_editor->document()->begin(); b.isValid(); b = b.next()) {
+        const QString t = b.text();
+        bool inWord = false;
+        for (const QChar ch : t) {
+            if (ch.isSpace()) {
+                inWord = false;
+            } else if (!inWord) {
+                inWord = true;
+                ++count;
+            }
+        }
     }
     return count;
 }
@@ -148,8 +161,12 @@ void MonasteryEditor::runSpellcheck() {
     static const QRegularExpression wordRe(QStringLiteral("[A-Za-z][A-Za-z'\\x{2019}-]{1,}"));
     QTextDocument *doc = m_editor->document();
     const int curBlockNum = m_editor->textCursor().blockNumber();
+    QTextBlock startB = m_editor->cursorForPosition(QPoint(0, 0)).block();
+    if (!startB.isValid()) startB = doc->begin();
+    const int vpH = m_editor->viewport() ? m_editor->viewport()->height() : 800;
+    QTextBlock endB = m_editor->cursorForPosition(QPoint(0, qMax(1, vpH))).block().next();
     int checked = 0;
-    for (QTextBlock b = doc->begin(); b.isValid() && checked < 500; b = b.next()) {
+    for (QTextBlock b = startB; b.isValid() && b != endB && checked < 120; b = b.next()) {
         if (b.blockFormat().property(katsuji::PropCodeBlock).toBool()) continue;
         const QString txt = b.text();
         auto it = wordRe.globalMatch(txt);

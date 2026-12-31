@@ -83,6 +83,7 @@ private:
     katsuji::KatsujiEditorWidget *m_editor = nullptr;
     katsuji::SpellChecker m_spellChecker;
     QTimer *m_spellTimer = nullptr;
+    QTimer *m_wordCountTimer = nullptr;
     bool m_loading = false;
     qint64 m_rev = 0;
     int m_cachedWordCount = 0;
