@@ -745,3 +745,17 @@ void MonasteryEditor::applyThemeNow(const Theme &t)
              t.pageAsObject ? QStringLiteral("true") : QStringLiteral("false"));
     m_webView->page()->runJavaScript(js);
 }
+
+void MonasteryEditor::setMoveCheckedToBottom(bool enabled) {
+    if (m_webView && m_webView->page()) {
+        m_webView->page()->runJavaScript(
+            QStringLiteral("if (typeof setMoveCheckedToBottom === 'function') setMoveCheckedToBottom(%1);")
+                .arg(enabled ? QStringLiteral("true") : QStringLiteral("false")));
+    }
+}
+
+void MonasteryEditor::printToPdf(const QString &filePath, const QPageLayout &layout) {
+    if (m_webView && m_webView->page()) {
+        m_webView->page()->printToPdf(filePath, layout);
+    }
+}
