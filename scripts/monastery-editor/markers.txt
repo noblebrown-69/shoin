@@ -1,5 +1,5 @@
 # file<TAB>required marker (fork hooks that a sync must never drop)
 editor.html	function syncSameLedgerId(source)
-editor.html	node.setAttribute('data-ledger-id', ledgerId)
+editor.html	ledgerAttrs.forEach(function(kv) { node.setAttribute(kv[0], kv[1]); });
 DocumentIo.cpp	data-ledger-id
 editor.html	_pushSnapshotUndo(

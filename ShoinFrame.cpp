@@ -618,6 +618,21 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
     editMenu->addSeparator();
     editMenu->addAction(m_pageBreakAction);
     editMenu->addAction(m_checklistAction);
+    m_moveCheckedAction = new QAction(QStringLiteral("Move Checked Items to Bottom"), this);
+    m_moveCheckedAction->setCheckable(true);
+    m_moveCheckedAction->setToolTip(QStringLiteral("Keep checked checklist items below the open ones"));
+    {
+        QSettings s(QStringLiteral("Shoin"), QStringLiteral("Shoin"));
+        m_moveCheckedAction->setChecked(s.value(QStringLiteral("moveCheckedToBottom"), false).toBool());
+    }
+    connect(m_moveCheckedAction, &QAction::toggled, this, [this](bool on) {
+        QSettings s(QStringLiteral("Shoin"), QStringLiteral("Shoin"));
+        s.setValue(QStringLiteral("moveCheckedToBottom"), on);
+        if (m_editor)
+            m_editor->webView()->page()->runJavaScript(
+                QStringLiteral("setMoveCheckedToBottom(%1);").arg(on ? QStringLiteral("true") : QStringLiteral("false")));
+    });
+    editMenu->addAction(m_moveCheckedAction);
     editMenu->addSeparator();
     editMenu->addAction(m_findAction);
     editMenu->addAction(m_replaceAction);
@@ -857,6 +872,8 @@ ShoinFrame::ShoinFrame(QWidget *parent) : QWidget(parent) {
     connect(m_editor, &MonasteryEditor::ready, this, [this](bool ok) {
         if (ok)
             applyTheme(m_currentTheme.themeId, false);
+        if (ok && m_moveCheckedAction && m_moveCheckedAction->isChecked())
+            m_editor->webView()->page()->runJavaScript(QStringLiteral("setMoveCheckedToBottom(true);"));
         if (!listenModeEnabled())
             return;
         QTimer::singleShot(250, this, [this]() {
@@ -1055,7 +1072,9 @@ void ShoinFrame::createActions() {
     connect(m_numberAction, &QAction::triggered, this, &ShoinFrame::onNumberedList);
 
     m_checklistAction = new QAction("Checklist", this);
-    m_checklistAction->setToolTip("Checklist");
+    m_checklistAction->setToolTip("Checklist: turn the selected lines into checklist items, or back into paragraphs (Ctrl+Shift+C). "
+                                  "In a checklist: Enter adds an item, Enter on an empty item leaves the list, Tab / Shift+Tab nests, Ctrl+Enter checks or unchecks.");
+    m_checklistAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+C")));
     connect(m_checklistAction, &QAction::triggered, this, &ShoinFrame::onChecklist);
 
     m_undoAction = new QAction("Undo", this);

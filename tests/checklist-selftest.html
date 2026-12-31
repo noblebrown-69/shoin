@@ -1,0 +1,144 @@
+<!DOCTYPE html><html><body>
+<iframe id="f" src="../editor.html" style="width:900px;height:800px"></iframe>
+<pre id="out"></pre>
+<script>
+const log = [];
+let pass = 0, fail = 0;
+function check(name, cond, detail) { if (cond) pass++; else fail++; log.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '  :: ' + detail)); }
+window.addEventListener('load', function() { setTimeout(run, 400); });
+function run() {
+  const w = document.getElementById('f').contentWindow;
+  const d = w.document;
+  const ed = d.getElementById('editor');
+  const H = () => ed.innerHTML;
+  function caret(node, off) {
+    const r = d.createRange();
+    if (typeof off === 'number') r.setStart(node, off); else { r.selectNodeContents(node); r.collapse(!off); }
+    r.collapse(true);
+    const s = w.getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
+  function key(k, opts) {
+    const e = new w.KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, opts || {}));
+    ed.dispatchEvent(e);
+    return e.defaultPrevented;
+  }
+  function typeText(t) { for (const ch of t) d.execCommand('insertText', false, ch); }
+  function items() { return Array.from(ed.querySelectorAll('ul.checklist li.task')); }
+  function txt(li) { return li.querySelector('span').textContent.replace(/\u200b/g, ''); }
+  function caretTextOffset(span) {
+    const s = w.getSelection();
+    const r = d.createRange(); r.selectNodeContents(span);
+    try { r.setEnd(s.anchorNode, s.anchorOffset); } catch (e) { return -1; }
+    return r.toString().length;
+  }
+  const ITEM = (t, done) => '<li class="task' + (done ? ' done' : '') + '"><input type="checkbox" contenteditable="false"' + (done ? ' checked=""' : '') + '><span>' + t + '</span></li>';
+  const WEEKEND = '1/2 Weekend<p></p><div><ul class="checklist"><li class="task"><ul class="checklist"><li class="task"><input type="checkbox" contenteditable="false">Starlink</li><li class="task"><input type="checkbox" contenteditable="false">Hike</li><li class="task"><br></li><li class="task"><input type="checkbox" contenteditable="false">Propane</li></ul></li><li class="task"><p><strong>Recurring</strong></p><ul class="checklist"><li class="task"><input type="checkbox" contenteditable="false">Journal</li></ul></li></ul></div><p></p>';
+  try {
+    w.setContent(WEEKEND);
+    check('load: bot weekend journal normalized (span per item, no wrapper items)', items().length === 5 && items().every(li => li.querySelector(':scope > input[type=checkbox]') && li.querySelector(':scope > span')) && !ed.querySelector('li li'), H());
+    check('load: bare title becomes h1', ed.firstElementChild.tagName === 'H1', H());
+    check('load: section label becomes h3 above its list', ed.querySelectorAll('h3').length === 1 && ed.querySelector('h3').nextElementSibling.tagName === 'UL', H());
+    check('load: empty item from old Enter kept as empty checkbox item', txt(items()[2]) === '' , H());
+    check('load: not dirty', !w.isDirty(), '');
+    const once = H(); w.normalizeChecklists(ed);
+    check('normalize idempotent', H() === once, H());
+
+    let li = items()[3];
+    caret(li.querySelector('span').firstChild, 7);
+    check('Enter handled', key('Enter'), '');
+    check('Enter at end adds item', items().length === 6, H());
+    let nw = items()[4];
+    check('new item has checkbox + span, unchecked', nw && nw.querySelector(':scope > input[type=checkbox]') && nw.querySelector(':scope > span') && !nw.querySelector('input').hasAttribute('checked'), H());
+    check('caret in new item', nw && nw.contains(w.getSelection().anchorNode), H());
+    typeText('Buy milk');
+    check('typed text lands in new item', txt(items()[4]) === 'Buy milk', H());
+    key('Enter');
+    check('Enter after typed adds another empty item', items().length === 7 && txt(items()[5]) === '', H());
+    key('Enter');
+    const anchor = w.getSelection().anchorNode;
+    const blk = anchor.nodeType === 3 ? anchor.parentElement : anchor;
+    check('Enter on empty exits list to paragraph', items().length === 6 && blk.closest('p') && !blk.closest('li'), H());
+
+    w.setContent('<ul class="checklist">' + ITEM('HelloWorld') + '</ul>');
+    li = items()[0]; caret(li.querySelector('span').firstChild, 5);
+    key('Enter');
+    check('Enter in middle splits', items().length === 2 && txt(items()[0]) === 'Hello' && txt(items()[1]) === 'World', H());
+    li = items()[1]; caret(li.querySelector('span').firstChild, 0);
+    key('Backspace');
+    check('Backspace at start merges into previous', items().length === 1 && txt(items()[0]) === 'HelloWorld', H());
+    check('caret at merge point', caretTextOffset(items()[0].querySelector('span')) === 5, String(caretTextOffset(items()[0].querySelector('span'))));
+
+    w.setContent('<ul class="checklist">' + ITEM('One') + ITEM('<br>') + ITEM('Two') + '</ul>');
+    li = items()[1]; caret(li.querySelector('span'), false);
+    key('Backspace');
+    check('Backspace on empty item exits to paragraph', items().length === 2 && Array.from(ed.children).map(c => c.tagName).join(',') === 'UL,P,UL', H());
+
+    w.setContent('<ul class="checklist">' + ITEM('Parent') + ITEM('Child') + '</ul>');
+    li = items()[1]; caret(li.querySelector('span').firstChild, 2);
+    key('Tab');
+    check('Tab indents into sub-list', !!ed.querySelector('ul.checklist > li > ul.checklist > li') && txt(items()[1]) === 'Child', H());
+    check('caret kept after indent', items()[1].contains(w.getSelection().anchorNode) && w.getSelection().anchorOffset === 2, '');
+    key('Enter');
+    check('Enter on nested item adds nested item', !!items()[2] && items()[2].parentElement.parentElement.tagName === 'LI', H());
+    key('Tab', { shiftKey: true });
+    check('Shift+Tab outdents', items()[2].parentElement.parentElement.tagName !== 'LI', H());
+
+    w.setContent('<ul class="checklist">' + ITEM('Toggle me') + '</ul>');
+    li = items()[0]; caret(li.querySelector('span').firstChild, 3);
+    key('Enter', { ctrlKey: true });
+    check('Ctrl+Enter checks item (done class, checked attr)', items()[0].classList.contains('done') && items()[0].querySelector('input').hasAttribute('checked'), H());
+    key('Enter', { ctrlKey: true });
+    check('Ctrl+Enter again unchecks', !items()[0].classList.contains('done') && !items()[0].querySelector('input').hasAttribute('checked'), H());
+
+    w.setContent('<p>Alpha</p><p>Beta</p><p>Gamma</p>');
+    let ps = ed.querySelectorAll('p');
+    let r = d.createRange(); r.setStart(ps[0], 0); r.setEnd(ps[1].firstChild, 2);
+    let s = w.getSelection(); s.removeAllRanges(); s.addRange(r);
+    w.insertChecklist();
+    check('Checklist action: paragraphs become items', items().length === 2 && txt(items()[0]) === 'Alpha' && txt(items()[1]) === 'Beta' && ed.querySelectorAll('p').length === 1, H());
+    r = d.createRange(); r.selectNodeContents(ed.querySelector('ul'));
+    s.removeAllRanges(); s.addRange(r);
+    w.insertChecklist();
+    check('Checklist action again: items become paragraphs', items().length === 0 && Array.from(ed.querySelectorAll('p')).map(p => p.textContent).join(',') === 'Alpha,Beta,Gamma', H());
+    w.execCommand('undo');
+    check('undo restores checklist after toggle back', items().length === 2, H());
+
+    w.setContent('<p>plain</p>');
+    caret(ed.querySelector('p'), false);
+    w.insertChecklist();
+    check('Checklist action on empty paragraph makes one empty item', items().length === 1, H());
+
+    w.setContent('<p>- [ ] first</p><p>- [x] second</p><p>[ ] third</p><p>plain</p>');
+    check('markdown lines become checklist', items().length === 3 && txt(items()[0]) === 'first' && items()[1].classList.contains('done') && txt(items()[2]) === 'third', H());
+
+    w.setContent('<ul><li><input type="checkbox">Keep item</li><li><input type="checkbox" checked>Done item</li></ul>');
+    check('foreign ul+checkbox becomes checklist', ed.querySelector('ul.checklist') && items().length === 2 && items()[1].classList.contains('done') && txt(items()[0]) === 'Keep item', H());
+
+    w.setContent('<ul class="checklist"><li class="task"><input type="checkbox" contenteditable="false" data-ledger-id="abc-1" data-ledger-kind="project"><span>Ledger</span></li></ul>');
+    check('ledger id + kind preserved on load', H().includes('data-ledger-id="abc-1"') && H().includes('data-ledger-kind="project"'), H());
+    const daily = H(); w.normalizeChecklists(ed);
+    check('canonical ledger item unchanged by normalize', H() === daily, H());
+    const tmp = d.createElement('div');
+    tmp.innerHTML = '<ul class="checklist"><li class="task"><input type="checkbox" data-ledger-id="p-2" data-ledger-kind="recurring"><span>x</span></li></ul>';
+    w.sanitizePasted(tmp);
+    check('ledger id + kind preserved on paste sanitize', tmp.innerHTML.includes('data-ledger-id="p-2"') && tmp.innerHTML.includes('data-ledger-kind="recurring"'), tmp.innerHTML);
+    const md = w._clPlainTextToHtml('- [ ] a\n- [x] b');
+    check('plain markdown paste recognized', md && (md.match(/li class="task/g) || []).length === 2 && md.includes('done'), md);
+
+    w.setContent('<ul class="checklist">' + ITEM('Undo') + '</ul>');
+    li = items()[0]; caret(li.querySelector('span').firstChild, 4);
+    key('Enter');
+    w.execCommand('undo');
+    check('undo reverts Enter', items().length === 1 && txt(items()[0]) === 'Undo', H());
+
+    w.setContent('<ul class="checklist">' + ITEM('open') + ITEM('done', true) + ITEM('open2') + '</ul>');
+    w.setMoveCheckedToBottom(true);
+    check('move checked to bottom (setting on)', items().map(txt).join(',') === 'open,open2,done', H());
+    w.setMoveCheckedToBottom(false);
+  } catch (e) { log.push('EXC ' + e.stack); fail++; }
+  log.push('RESULT pass=' + pass + ' fail=' + fail);
+  document.getElementById('out').textContent = log.join('\n');
+  document.title = fail ? 'FAILED' : 'PASSED';
+}
+</script>
+</body></html>
