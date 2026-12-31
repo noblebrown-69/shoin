@@ -1,9 +1,913 @@
 --- a/editor.html
 +++ b/editor.html
-@@ -599,6 +599,27 @@
+@@ -54,10 +54,17 @@
+     background: var(--selection-bg);
+     color: var(--selection-fg);
+   }
+-  ul.checklist { list-style: none; padding-left: 0.2em; }
+-  li.task { display:flex; gap:0.4em; align-items:flex-start; }
+-  li.task input[type=checkbox] { margin-top:0.35em; width:1em; height:1em; accent-color: currentColor; flex:none; }
+-  li.task.done span { text-decoration: line-through; opacity: 0.65; }
++  #editor h1 { font-size: 1.6em; line-height: 1.25; margin: 0.2em 0 0.5em; }
++  #editor h2 { font-size: 1.35em; line-height: 1.3; margin: 0.9em 0 0.4em; }
++  #editor h3 { font-size: 1.15em; line-height: 1.35; margin: 0.9em 0 0.3em; }
++  #editor p { margin: 0.35em 0; }
++  ul.checklist { list-style: none; padding-left: 0.2em; margin: 0.3em 0 0.6em; }
++  li.task { display:flex; flex-wrap: wrap; gap: 0.5em; align-items: flex-start; margin: 0.1em 0; line-height: 1.5; }
++  li.task input[type=checkbox] { margin: 0.32em 0 0; width: 1.05em; height: 1.05em; accent-color: currentColor; flex: none; cursor: pointer; }
++  li.task > span { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
++  li.task > ul.checklist, li.task > ol { flex: 0 0 100%; margin: 0.1em 0 0.1em 1.55em; box-sizing: border-box; width: calc(100% - 1.55em); }
++  li.task.done > span { text-decoration: line-through; opacity: 0.6; }
++  li.task > p { flex: 1 1 0; margin: 0; }
+ 
+   #editor table { border-collapse: collapse; width: 100%; margin: 0.6em 0 0.8em; }
+   #editor th, #editor td { border: 1px solid #ddd; padding: 0.3em 0.5em; vertical-align: top; }
+@@ -599,10 +606,916 @@
    }
  }
  
++
++/* ===== Checklists (Keep-style) =====================================
++   Canonical item: <li class="task[ done]"><input type="checkbox" contenteditable="false"[ checked=""]><span>text</span>[<ul class="checklist">sub-items</ul>]</li>
++   inside <ul class="checklist">. See docs/CHECKLIST-FORMAT.md. */
++
++function _clIsBox(n) {
++  return !!n && n.nodeType === 1 && n.tagName === 'INPUT' && (n.getAttribute('type') || 'checkbox').toLowerCase() === 'checkbox';
++}
++function _clOwnBox(li) {
++  if (!li) return null;
++  const boxes = li.querySelectorAll('input[type=checkbox]');
++  for (let i = 0; i < boxes.length; i++)
++    if (boxes[i].closest('li') === li) return boxes[i];
++  return null;
++}
++function _clIsList(n) {
++  return !!n && n.nodeType === 1 && (n.tagName === 'UL' || n.tagName === 'OL');
++}
++function _clItemOf(node) {
++  const ed = document.getElementById('editor');
++  if (!node) return null;
++  if (node.nodeType !== 1) node = node.parentElement;
++  while (node && node !== ed) {
++    if (node.tagName === 'LI' && node.parentElement && node.parentElement.classList
++        && node.parentElement.classList.contains('checklist'))
++      return node;
++    node = node.parentElement;
++  }
++  return null;
++}
++function _clText(li) {
++  // Text of the item itself, excluding nested lists.
++  let s = '';
++  for (const c of Array.from(li.childNodes)) {
++    if (_clIsBox(c) || _clIsList(c)) continue;
++    s += c.textContent || '';
++  }
++  return s.replace(/[\u200b\u00a0\s]/g, '');
++}
++function _clSpan(li) {
++  for (const c of Array.from(li.children))
++    if (c.tagName === 'SPAN' && !c.hasAttribute('data-cl-label')) return c;
++  return null;
++}
++function _clMakeItem(done) {
++  const li = document.createElement('li');
++  li.className = done ? 'task done' : 'task';
++  const box = document.createElement('input');
++  box.setAttribute('type', 'checkbox');
++  box.setAttribute('contenteditable', 'false');
++  if (done) box.setAttribute('checked', '');
++  const span = document.createElement('span');
++  span.appendChild(document.createElement('br'));
++  li.appendChild(box);
++  li.appendChild(span);
++  return li;
++}
++function _clMakeList() {
++  const ul = document.createElement('ul');
++  ul.className = 'checklist';
++  return ul;
++}
++function _clPlaceCaret(node, atEnd) {
++  try {
++    const r = document.createRange();
++    if (node.nodeType === 1 && node.childNodes.length === 1 && node.firstChild.nodeName === 'BR') {
++      r.setStart(node, 0);
++    } else {
++      r.selectNodeContents(node);
++      r.collapse(!atEnd);
++    }
++    const s = window.getSelection();
++    s.removeAllRanges();
++    s.addRange(r);
++  } catch (e) {}
++}
++function _clEditableRoot(li) {
++  // The element holding the item's own text.
++  return _clSpan(li) || li;
++}
++
++/* ---- Normalisation ------------------------------------------------ */
++
++const _CL_MD = /^\s*(?:[-*\u2022+]\s*)?(?:\[([ xX\u2713\u2714]?)\]|([\u2610\u2611\u2612\u25a2\u25fb\u2713\u2714\u2717]))\s+(.*)$/;
++
++function _clMdMatch(text) {
++  const m = _CL_MD.exec(text || '');
++  if (!m) return null;
++  const done = (m[1] && m[1] !== ' ') || (m[2] && m[2] !== '\u2610' && m[2] !== '\u25a2' && m[2] !== '\u25fb');
++  return { done: !!done, text: m[3] };
++}
++
++function _clLooksLikeChecklist(ul) {
++  if (ul.classList && ul.classList.contains('checklist')) return true;
++  for (const li of Array.from(ul.children)) {
++    if (li.tagName !== 'LI') continue;
++    if (_clOwnBox(li)) return true;
++    if (li.getAttribute && /checkbox/i.test(li.getAttribute('role') || '')) return true;
++  }
++  return false;
++}
++
++function _clStripThemeStyle(el) {
++  const st = el.getAttribute && el.getAttribute('style');
++  if (!st) return;
++  // Drop declarations that only restate the theme; keep deliberate colour/emphasis.
++  const keep = st.split(';').map(function(d) { return d.trim(); }).filter(function(d) {
++    if (!d) return false;
++    const p = d.split(':')[0].trim().toLowerCase();
++    const v = d.slice(d.indexOf(':') + 1).trim().toLowerCase();
++    if (p === 'font-family' || p === 'font-size' || p === 'line-height' || p === 'white-space'
++        || p === 'margin' || p === 'padding' || p.indexOf('margin-') === 0 || p.indexOf('padding-') === 0
++        || p === 'list-style' || p === 'list-style-type' || p === 'background' || p === 'background-color')
++      return false;
++    if (p === 'color' && (v.indexOf('var(--text)') === 0 || v === 'inherit')) return false;
++    return true;
++  });
++  if (keep.length) el.setAttribute('style', keep.join('; '));
++  else el.removeAttribute('style');
++}
++
++// Collect an item's own inline content (everything but its checkbox and nested lists),
++// unwrapping <p>/<div> wrappers that foreign HTML puts inside <li>.
++function _clGatherInline(li, box) {
++  const frag = document.createDocumentFragment();
++  const subs = [];
++  const labels = [];
++  function walk(parent) {
++    for (const c of Array.from(parent.childNodes)) {
++      if (c === box) continue;
++      if (_clIsList(c)) { subs.push(c); continue; }
++      if (c.nodeType === 1 && (c.tagName === 'P' || c.tagName === 'DIV')) {
++        const hasList = !!c.querySelector('ul, ol');
++        if (hasList) { walk(c); continue; }
++        labels.push(c);
++        continue;
++      }
++      if (c.nodeType === 1 && c.querySelector && c.querySelector('ul, ol') && c.tagName !== 'LI') {
++        // A list wrapped in a span/div (older edits): unwrap it.
++        walk(c);
++        continue;
++      }
++      if (c.nodeType === 1 && c.tagName === 'LABEL') {
++        while (c.firstChild) {
++          if (_clIsBox(c.firstChild)) { c.removeChild(c.firstChild); continue; }
++          frag.appendChild(c.firstChild);
++        }
++        continue;
++      }
++      frag.appendChild(c);
++    }
++  }
++  walk(li);
++  return { frag: frag, subs: subs, labels: labels };
++}
++
++function _clCleanInline(frag) {
++  const holder = document.createElement('span');
++  holder.appendChild(frag);
++  holder.querySelectorAll('[style]').forEach(_clStripThemeStyle);
++  holder.querySelectorAll('span').forEach(function(s) {
++    if (!s.attributes.length) {
++      while (s.firstChild) s.parentNode.insertBefore(s.firstChild, s);
++      s.remove();
++    }
++  });
++  // Leading markdown marker inside a checkbox item: "[ ] text" / "[x] text"
++  return holder;
++}
++
++function _clNormItem(li, out, depth) {
++  const box = _clOwnBox(li);
++  const g = _clGatherInline(li, box);
++  const labelText = g.labels.map(function(l) { return (l.textContent || '').trim(); }).join(' ').trim();
++  const holder = _clCleanInline(g.frag);
++  const ownText = (holder.textContent || '').replace(/[\u200b\u00a0\s]/g, '');
++
++  // A wrapper item: no checkbox of its own and holds nested lists (bot-written
++  // weekend journals group sections this way). Lift its label to a heading and
++  // promote the nested items to this level.
++  if (!box && !g.subs.length && !ownText && !labelText && !holder.querySelector('img, br') && !li.querySelector('img, br')) {
++    return; // stray empty wrapper item
++  }
++  if (!box && g.subs.length && !ownText) {
++    if (labelText) {
++      const h = document.createElement(depth === 0 ? 'h3' : 'p');
++      const b = document.createElement('strong');
++      b.textContent = labelText;
++      if (depth === 0) h.appendChild(b); else { h.appendChild(b); }
++      out.push({ heading: h });
++    }
++    for (const sub of g.subs) _clNormList(sub, out, depth);
++    return;
++  }
++
++  const item = document.createElement('li');
++  let done = li.classList.contains('done');
++  let ledger = [];
++  if (box) {
++    done = done || box.checked || box.hasAttribute('checked');
++    for (const a of Array.from(box.attributes))
++      if (a.name.indexOf('data-ledger-') === 0) ledger.push([a.name, a.value]);
++  }
++  if (li.getAttribute('aria-checked') === 'true') done = true;
++  const span = document.createElement('span');
++  while (holder.firstChild) span.appendChild(holder.firstChild);
++  for (const l of g.labels) {
++    if (span.childNodes.length) span.appendChild(document.createElement('br'));
++    while (l.firstChild) span.appendChild(l.firstChild);
++  }
++  // "[ ] text" typed or pasted as the item's own text: drop the marker.
++  const first = span.firstChild;
++  if (first && first.nodeType === 3) {
++    const m = /^\s*\[([ xX]?)\]\s+/.exec(first.nodeValue);
++    if (m) {
++      first.nodeValue = first.nodeValue.slice(m[0].length);
++      if (m[1] && m[1] !== ' ') done = true;
++    }
++  }
++  if (!(span.textContent || '').replace(/\u200b/g, '').length && !span.querySelector('img, br'))
++    span.appendChild(document.createElement('br'));
++  const nb = document.createElement('input');
++  nb.setAttribute('type', 'checkbox');
++  nb.setAttribute('contenteditable', 'false');
++  if (done) nb.setAttribute('checked', '');
++  for (const kv of ledger) nb.setAttribute(kv[0], kv[1]);
++  item.className = done ? 'task done' : 'task';
++  item.appendChild(nb);
++  item.appendChild(span);
++  for (const sub of g.subs) {
++    const nested = [];
++    _clNormList(sub, nested, depth + 1);
++    let cur = null;
++    for (const e of nested) {
++      if (e.heading) {
++        // A heading inside a sub-list becomes a plain bold line item.
++        const hi = _clMakeItem(false);
++        const hs = hi.querySelector('span');
++        hs.innerHTML = '';
++        const b = document.createElement('strong');
++        b.textContent = e.heading.textContent;
++        hs.appendChild(b);
++        if (!cur) { cur = _clMakeList(); item.appendChild(cur); }
++        cur.appendChild(hi);
++        continue;
++      }
++      if (!cur) { cur = _clMakeList(); item.appendChild(cur); }
++      cur.appendChild(e);
++    }
++  }
++  out.push(item);
++}
++
++// Normalise one list; pushes <li> items and {heading} markers into out.
++function _clNormList(ul, out, depth) {
++  for (const c of Array.from(ul.childNodes)) {
++    if (c.nodeType === 1 && c.tagName === 'LI') {
++      _clNormItem(c, out, depth);
++    } else if (_clIsList(c)) {
++      _clNormList(c, out, depth);
++    } else if (c.nodeType === 3 && !(c.nodeValue || '').trim()) {
++      continue;
++    } else if (c.nodeType === 1 || (c.nodeType === 3 && c.nodeValue.trim())) {
++      const t = (c.textContent || '').trim();
++      if (!t) continue;
++      const h = document.createElement('p');
++      h.appendChild(document.createElement('strong')).textContent = t;
++      out.push({ heading: h });
++    }
++  }
++}
++
++function _clIsBlankBlock(n) {
++  return n && n.nodeType === 1 && (n.tagName === 'P' || n.tagName === 'DIV')
++    && !(n.textContent || '').replace(/[\u200b\u00a0\s]/g, '') && !n.querySelector('img, table, ul, ol');
++}
++
++// Turn normalised entries into DOM nodes, splitting lists around headings.
++function _clEmit(entries) {
++  const nodes = [];
++  let ul = null;
++  for (const e of entries) {
++    if (e.heading) { ul = null; nodes.push(e.heading); continue; }
++    if (!ul) { ul = _clMakeList(); nodes.push(ul); }
++    ul.appendChild(e);
++  }
++  return nodes;
++}
++
++function _clParagraphLines(p) {
++  // Split a paragraph into lines on <br>.
++  const lines = [[]];
++  for (const c of Array.from(p.childNodes)) {
++    if (c.nodeType === 1 && c.tagName === 'BR') lines.push([]);
++    else lines[lines.length - 1].push(c);
++  }
++  return lines;
++}
++function _clLineText(nodes) {
++  return nodes.map(function(n) { return n.textContent || ''; }).join('');
++}
++
++// Markdown checklist lines living in paragraphs/divs or as bare text.
++function _clConvertMarkdownBlocks(root) {
++  for (const p of Array.from(root.querySelectorAll('p, div'))) {
++    if (p.closest('li, td, th')) continue;
++    if (p.querySelector('ul, ol, table, p, div')) continue;
++    const lines = _clParagraphLines(p);
++    if (!lines.some(function(l) { return _clMdMatch(_clLineText(l)); })) continue;
++    const repl = [];
++    let ul = null, para = null;
++    for (const line of lines) {
++      const text = _clLineText(line);
++      const m = _clMdMatch(text);
++      if (m) {
++        para = null;
++        if (!ul) { ul = _clMakeList(); repl.push(ul); }
++        const li = _clMakeItem(m.done);
++        const span = li.querySelector('span');
++        span.innerHTML = '';
++        let skip = text.length - m.text.length;
++        for (const n of line) {
++          if (skip > 0 && n.nodeType === 3) {
++            const cut = Math.min(skip, n.nodeValue.length);
++            n.nodeValue = n.nodeValue.slice(cut);
++            skip -= cut;
++          } else if (skip > 0) {
++            skip -= (n.textContent || '').length;
++          }
++          span.appendChild(n);
++        }
++        if (!span.childNodes.length) span.appendChild(document.createElement('br'));
++        ul.appendChild(li);
++      } else {
++        ul = null;
++        if (!text.trim() && !line.length) continue;
++        if (!para) { para = document.createElement('p'); repl.push(para); }
++        else para.appendChild(document.createElement('br'));
++        line.forEach(function(n) { para.appendChild(n); });
++      }
++    }
++    repl.forEach(function(n) { p.parentNode.insertBefore(n, p); });
++    p.remove();
++  }
++}
++
++function normalizeChecklists(root) {
++  if (!root) return false;
++  const before = root.innerHTML;
++  // Bare text directly under the editor becomes a paragraph; a leading title line becomes h1.
++  for (const n of Array.from(root.childNodes)) {
++    if (n.nodeType === 3 && n.nodeValue.trim()) {
++      const isFirst = !Array.from(root.childNodes).slice(0, Array.from(root.childNodes).indexOf(n)).some(function(x) {
++        return x.nodeType === 1 || (x.nodeType === 3 && x.nodeValue.trim());
++      });
++      const w = document.createElement(isFirst && n.nodeValue.trim().length <= 80 ? 'h1' : 'p');
++      root.insertBefore(w, n);
++      w.appendChild(n);
++    } else if (n.nodeType === 3) {
++      root.removeChild(n);
++    }
++  }
++  _clConvertMarkdownBlocks(root);
++  // Unwrap <div> wrappers that only hold lists/blocks (bot output wraps lists in <div>).
++  for (const d of Array.from(root.querySelectorAll('div'))) {
++    if (d.closest('li, td, th') || d.parentNode !== root) continue;
++    if (d.querySelector('ul.checklist, input[type=checkbox]') && !d.getAttribute('style')) {
++      while (d.firstChild) root.insertBefore(d.firstChild, d);
++      d.remove();
++    }
++  }
++  const lists = Array.from(root.querySelectorAll('ul, ol')).filter(function(ul) {
++    return _clLooksLikeChecklist(ul) && !(ul.parentElement && ul.parentElement.closest('ul.checklist, ol.checklist'));
++  });
++  for (const ul of lists) {
++    if (!ul.parentNode) continue;
++    const entries = [];
++    _clNormList(ul, entries, ul.parentElement && ul.parentElement.closest('li') ? 1 : 0);
++    const nodes = _clEmit(entries);
++    const parent = ul.parentNode;
++    nodes.forEach(function(n) { parent.insertBefore(n, ul); });
++    ul.remove();
++  }
++  // Loose checkbox items outside any list.
++  // Empty items left by older Enter handling: give them a checkbox and span.
++  root.querySelectorAll('ul.checklist > li').forEach(function(li) {
++    if (!_clOwnBox(li)) {
++      const item = _clMakeItem(false);
++      li.replaceWith(item);
++    }
++  });
++  // Merge adjacent checklist lists.
++  root.querySelectorAll('ul.checklist').forEach(function(ul) {
++    let nx = ul.nextSibling;
++    while (nx && nx.nodeType === 3 && !nx.nodeValue.trim()) { const t = nx; nx = nx.nextSibling; t.remove(); }
++    while (nx && nx.nodeType === 1 && nx.tagName === 'UL' && nx.classList.contains('checklist')) {
++      while (nx.firstChild) ul.appendChild(nx.firstChild);
++      const rm = nx;
++      nx = nx.nextSibling;
++      rm.remove();
++      while (nx && nx.nodeType === 3 && !nx.nodeValue.trim()) { const t = nx; nx = nx.nextSibling; t.remove(); }
++    }
++  });
++  root.querySelectorAll('ul.checklist input[type=checkbox]').forEach(function(b) { syncTaskState(b); });
++  return root.innerHTML !== before;
++}
++
++/* ---- Editing ------------------------------------------------------ */
++
++function _clSelectionItems() {
++  const ed = document.getElementById('editor');
++  const sel = window.getSelection();
++  if (!sel || !sel.rangeCount) return { sel: sel, items: [] };
++  const range = sel.getRangeAt(0);
++  const items = Array.from(ed.querySelectorAll('ul.checklist li')).filter(function(li) {
++    try { return range.intersectsNode(li); } catch (e) { return false; }
++  });
++  return { sel: sel, range: range, items: items };
++}
++
++function _clDeleteSelectionInItem(li) {
++  const sel = window.getSelection();
++  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
++  const r = sel.getRangeAt(0);
++  if (!li.contains(r.startContainer) || !li.contains(r.endContainer)) return;
++  r.deleteContents();
++  // deleteContents may drop the span; repair.
++  if (!_clSpan(li)) _clRepairItem(li);
++}
++
++function _clRepairItem(li) {
++  const box = _clOwnBox(li);
++  const subs = Array.from(li.children).filter(_clIsList);
++  const span = document.createElement('span');
++  for (const c of Array.from(li.childNodes)) {
++    if (c === box || subs.indexOf(c) >= 0) continue;
++    span.appendChild(c);
++  }
++  if (!span.childNodes.length) span.appendChild(document.createElement('br'));
++  li.innerHTML = '';
++  if (box) li.appendChild(box);
++  li.appendChild(span);
++  subs.forEach(function(s) { li.appendChild(s); });
++}
++
++function _clSplitItem(li) {
++  _clDeleteSelectionInItem(li);
++  const sel = window.getSelection();
++  const span = _clEditableRoot(li);
++  const next = _clMakeItem(false);
++  const nspan = next.querySelector('span');
++  if (sel.rangeCount) {
++    const r = sel.getRangeAt(0);
++    if (span.contains(r.startContainer) || r.startContainer === li) {
++      const tail = document.createRange();
++      if (r.startContainer === li) tail.setStart(span, span.childNodes.length);
++      else tail.setStart(r.startContainer, r.startOffset);
++      tail.setEnd(span, span.childNodes.length);
++      const frag = tail.extractContents();
++      nspan.innerHTML = '';
++      nspan.appendChild(frag);
++    }
++  }
++  if (!(span.textContent || '').replace(/\u200b/g, '') && !span.querySelector('br')) span.appendChild(document.createElement('br'));
++  if (!(nspan.textContent || '').replace(/\u200b/g, '') && !nspan.querySelector('br')) { nspan.innerHTML = ''; nspan.appendChild(document.createElement('br')); }
++  // Sub-items follow the text that stays? Keep style: sub-items move with the new item only if the split is at the end... Keep keeps children with the original. Keep them with the original.
++  li.parentNode.insertBefore(next, li.nextSibling);
++  _clPlaceCaret(nspan, false);
++}
++
++function _clPrevItem(li) {
++  // Previous item in document order within the same top checklist.
++  const top = li.parentElement.closest('ul.checklist') ? _clTopList(li) : li.parentElement;
++  const all = Array.from(top.querySelectorAll('li'));
++  const i = all.indexOf(li);
++  return i > 0 ? all[i - 1] : null;
++}
++function _clTopList(li) {
++  let ul = li.parentElement;
++  while (ul.parentElement && ul.parentElement.closest('ul.checklist')) ul = ul.parentElement.closest('ul.checklist');
++  return ul;
++}
++
++function _clRemoveItemKeepSubs(li) {
++  // Remove li; its sub-items move up to where it was.
++  const subs = Array.from(li.children).filter(_clIsList);
++  for (const s of subs)
++    while (s.firstChild) li.parentNode.insertBefore(s.firstChild, li);
++  const ul = li.parentElement;
++  li.remove();
++  if (ul && !ul.children.length && ul.parentElement && ul.parentElement.tagName === 'LI') ul.remove();
++  return ul;
++}
++
++// Turn an item into a paragraph outside the list (splitting the list).
++function _clItemToParagraph(li, keepContent) {
++  const nested = li.parentElement.parentElement && li.parentElement.parentElement.tagName === 'LI';
++  if (nested) {
++    _clOutdent(li);
++    return;
++  }
++  const ul = li.parentElement;
++  const p = document.createElement('p');
++  if (keepContent) {
++    const span = _clEditableRoot(li);
++    for (const c of Array.from(span.childNodes)) p.appendChild(c);
++  }
++  if (!p.childNodes.length || !(p.textContent || '').replace(/\u200b/g, '') && !p.querySelector('br, img'))
++    p.appendChild(document.createElement('br'));
++  const subs = Array.from(li.children).filter(_clIsList);
++  const after = [];
++  let n = li.nextSibling;
++  while (n) { after.push(n); n = n.nextSibling; }
++  li.remove();
++  let anchor = ul;
++  const place = function(node) { anchor.parentNode.insertBefore(node, anchor.nextSibling); anchor = node; };
++  place(p);
++  const subItems = [];
++  subs.forEach(function(s) { while (s.firstChild) subItems.push(s.firstChild); });
++  const tail = subItems.concat(after.filter(function(x) { return !(x.nodeType === 3 && !x.nodeValue.trim()); }));
++  if (tail.length) {
++    const ul2 = _clMakeList();
++    tail.forEach(function(x) { ul2.appendChild(x); });
++    place(ul2);
++  }
++  if (!ul.children.length) ul.remove();
++  _clPlaceCaret(p, false);
++}
++
++function _clMergeWithPrev(li) {
++  const prev = _clPrevItem(li);
++  if (!prev) { _clItemToParagraph(li, true); return; }
++  const sel = window.getSelection();
++  if (sel && !sel.isCollapsed) { _clDeleteSelectionInItem(li); }
++  const pspan = _clEditableRoot(prev);
++  if (pspan.childNodes.length === 1 && pspan.firstChild.nodeName === 'BR') pspan.innerHTML = '';
++  const span = _clEditableRoot(li);
++  const marker = document.createTextNode('');
++  pspan.appendChild(marker);
++  if (!(span.childNodes.length === 1 && span.firstChild.nodeName === 'BR'))
++    while (span.firstChild) pspan.appendChild(span.firstChild);
++  // li's sub-items: append to prev's sub-list
++  const subs = Array.from(li.children).filter(_clIsList);
++  for (const s of subs) {
++    let ps = Array.from(prev.children).filter(_clIsList)[0];
++    if (!ps) { ps = _clMakeList(); prev.appendChild(ps); }
++    while (s.firstChild) ps.appendChild(s.firstChild);
++  }
++  const ul = li.parentElement;
++  li.remove();
++  if (ul && !ul.children.length && ul.parentElement && ul.parentElement.tagName === 'LI') ul.remove();
++  try {
++    const r = document.createRange();
++    r.setStartBefore(marker);
++    r.collapse(true);
++    sel.removeAllRanges();
++    sel.addRange(r);
++  } catch (e) {}
++  marker.remove();
++}
++
++function _clIndent(li) {
++  const prev = li.previousElementSibling;
++  if (!prev || prev.tagName !== 'LI') return false;
++  let sub = Array.from(prev.children).filter(_clIsList)[0];
++  if (!sub) { sub = _clMakeList(); prev.appendChild(sub); }
++  const span = _clEditableRoot(li);
++  const saved = _clCaretOffset(span);
++  sub.appendChild(li);
++  _clRestoreOffset(span, saved);
++  return true;
++}
++function _clOutdent(li) {
++  const ul = li.parentElement;
++  const parentLi = ul.parentElement;
++  if (!parentLi || parentLi.tagName !== 'LI') return false;
++  const span = _clEditableRoot(li);
++  const saved = _clCaretOffset(span);
++  const following = [];
++  let n = li.nextSibling;
++  while (n) { following.push(n); n = n.nextSibling; }
++  parentLi.parentNode.insertBefore(li, parentLi.nextSibling);
++  if (following.length) {
++    let own = Array.from(li.children).filter(_clIsList)[0];
++    if (!own) { own = _clMakeList(); li.appendChild(own); }
++    following.forEach(function(f) { own.insertBefore(f, own.firstChild ? null : null); });
++  }
++  if (!ul.children.length) ul.remove();
++  _clRestoreOffset(span, saved);
++  return true;
++}
++function _clCaretOffset(span) {
++  const sel = window.getSelection();
++  if (!sel.rangeCount) return null;
++  const r = sel.getRangeAt(0);
++  if (!span.contains(r.startContainer)) return null;
++  const pre = document.createRange();
++  pre.selectNodeContents(span);
++  pre.setEnd(r.startContainer, r.startOffset);
++  return pre.toString().length;
++}
++function _clRestoreOffset(span, off) {
++  if (off === null || off === undefined) { _clPlaceCaret(span, false); return; }
++  const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
++  let left = off, t;
++  while ((t = walker.nextNode())) {
++    if (left <= t.nodeValue.length) {
++      const r = document.createRange();
++      r.setStart(t, left);
++      r.collapse(true);
++      const s = window.getSelection();
++      s.removeAllRanges();
++      s.addRange(r);
++      return;
++    }
++    left -= t.nodeValue.length;
++  }
++  _clPlaceCaret(span, true);
++}
++
++function _clAtStart(li) {
++  const sel = window.getSelection();
++  if (!sel.rangeCount) return false;
++  const r = sel.getRangeAt(0);
++  const span = _clEditableRoot(li);
++  if (!(span.contains(r.startContainer) || r.startContainer === li)) return false;
++  const pre = document.createRange();
++  pre.selectNodeContents(span);
++  try { pre.setEnd(r.startContainer, r.startOffset); } catch (e) { return false; }
++  const f = pre.cloneContents();
++  return pre.toString().replace(/\u200b/g, '') === '' && !f.querySelector('br, img');
++}
++
++function _clToggleItem(li) {
++  const box = _clOwnBox(li);
++  if (!box) return;
++  box.checked = !box.checked;
++  syncTaskState(box);
++  if (typeof syncSameLedgerId === 'function') syncSameLedgerId(box);
++  if (window._moveCheckedToBottom) _clMoveCheckedDown(li.parentElement);
++}
++
++function _clMoveCheckedDown(ul) {
++  if (!ul) return;
++  const items = Array.from(ul.children).filter(function(c) { return c.tagName === 'LI'; });
++  const open = items.filter(function(i) { return !i.classList.contains('done'); });
++  const done = items.filter(function(i) { return i.classList.contains('done'); });
++  open.concat(done).forEach(function(i) { ul.appendChild(i); });
++  ul.querySelectorAll('ul.checklist').forEach(_clMoveCheckedDown);
++}
++function setMoveCheckedToBottom(on) {
++  window._moveCheckedToBottom = !!on;
++  if (on) document.querySelectorAll('#editor ul.checklist').forEach(function(ul) {
++    if (!(ul.parentElement && ul.parentElement.closest('ul.checklist'))) _clMoveCheckedDown(ul);
++  });
++}
++
++// Checklist toolbar/shortcut: selected checklist items -> paragraphs; otherwise paragraphs -> items.
++function toggleChecklist() {
++  const ed = document.getElementById('editor');
++  const sel = window.getSelection();
++  if (!ed || !sel || !sel.rangeCount) return;
++  let node = sel.anchorNode;
++  if (!ed.contains(node)) {
++    const r = document.createRange();
++    r.selectNodeContents(ed);
++    r.collapse(false);
++    sel.removeAllRanges();
++    sel.addRange(r);
++  }
++  const info = _clSelectionItems();
++  if (info.items.length) {
++    // Convert to paragraphs, outermost items only.
++    const outer = info.items.filter(function(li) { return !info.items.some(function(o) { return o !== li && o.contains(li); }); });
++    let firstP = null;
++    for (const li of outer) {
++      const span = _clEditableRoot(li);
++      const p = document.createElement('p');
++      while (span.firstChild) p.appendChild(span.firstChild);
++      const subs = [];
++      li.querySelectorAll('ul.checklist li').forEach(function(s) {
++        const sp = document.createElement('p');
++        const ss = _clEditableRoot(s);
++        while (ss.firstChild) sp.appendChild(ss.firstChild);
++        subs.push(sp);
++      });
++      if (!p.childNodes.length) p.appendChild(document.createElement('br'));
++      const ul = li.parentElement;
++      const top = _clTopList(li);
++      // place after the top list if nested
++      if (ul === top) {
++        const after = [];
++        let n = li.nextSibling;
++        while (n) { after.push(n); n = n.nextSibling; }
++        li.remove();
++        let anchor = ul;
++        const place = function(x) { anchor.parentNode.insertBefore(x, anchor.nextSibling); anchor = x; };
++        place(p);
++        subs.forEach(place);
++        if (after.length) {
++          const ul2 = _clMakeList();
++          after.forEach(function(x) { ul2.appendChild(x); });
++          place(ul2);
++        }
++        if (!ul.children.length) ul.remove();
++      } else {
++        li.remove();
++      }
++      if (!firstP) firstP = p;
++    }
++    if (firstP) _clPlaceCaret(firstP, true);
++    normalizeChecklists(ed);
++    return;
++  }
++  const range = sel.getRangeAt(0);
++  let blocks = Array.from(ed.children).filter(function(b) {
++    try { return range.intersectsNode(b); } catch (e) { return false; }
++  });
++  if (!blocks.length) {
++    let n = sel.anchorNode;
++    if (n.nodeType === 3) {
++      const p = document.createElement('p');
++      n.parentNode.insertBefore(p, n);
++      p.appendChild(n);
++      n = p;
++    }
++    while (n && n.parentNode !== ed) n = n.parentNode;
++    if (n && n !== ed) blocks = [n];
++  }
++  blocks = blocks.filter(function(b) { return b.tagName !== 'TABLE' && b.tagName !== 'HR'; });
++  if (!blocks.length) {
++    const ul = _clMakeList();
++    const li = _clMakeItem(false);
++    ul.appendChild(li);
++    ed.appendChild(ul);
++    _clPlaceCaret(li.querySelector('span'), false);
++    return;
++  }
++  const ul = _clMakeList();
++  blocks[0].parentNode.insertBefore(ul, blocks[0]);
++  let firstSpan = null;
++  for (const b of blocks) {
++    if (_clIsList(b)) {
++      for (const li0 of Array.from(b.children)) {
++        if (li0.tagName !== 'LI') continue;
++        const li = _clMakeItem(false);
++        const span = li.querySelector('span');
++        span.innerHTML = '';
++        while (li0.firstChild) {
++          if (_clIsList(li0.firstChild)) { li0.removeChild(li0.firstChild); continue; }
++          span.appendChild(li0.firstChild);
++        }
++        if (!span.childNodes.length) span.appendChild(document.createElement('br'));
++        ul.appendChild(li);
++        if (!firstSpan) firstSpan = span;
++      }
++      b.remove();
++      continue;
++    }
++    const li = _clMakeItem(false);
++    const span = li.querySelector('span');
++    span.innerHTML = '';
++    while (b.firstChild) span.appendChild(b.firstChild);
++    if (!span.childNodes.length) span.appendChild(document.createElement('br'));
++    ul.appendChild(li);
++    b.remove();
++    if (!firstSpan) firstSpan = span;
++  }
++  if (firstSpan) _clPlaceCaret(firstSpan, true);
++  normalizeChecklists(ed);
++}
++
++function _clPlainTextToHtml(text) {
++  const lines = String(text).split(/\r?\n/);
++  if (!lines.some(function(l) { return _clMdMatch(l); })) return null;
++  const tmp = document.createElement('div');
++  let ul = null;
++  for (const line of lines) {
++    const m = _clMdMatch(line);
++    if (m) {
++      if (!ul) { ul = _clMakeList(); tmp.appendChild(ul); }
++      const li = _clMakeItem(m.done);
++      const span = li.querySelector('span');
++      span.textContent = m.text;
++      ul.appendChild(li);
++    } else {
++      ul = null;
++      if (!line.trim()) continue;
++      const p = document.createElement('p');
++      p.textContent = line;
++      tmp.appendChild(p);
++    }
++  }
++  return tmp.innerHTML;
++}
++
++// Returns true when the key was handled.
++function handleChecklistKey(e) {
++  const key = e.key;
++  const mod = e.ctrlKey || e.metaKey;
++  if (e.altKey) return false;
++  const sel = window.getSelection();
++  if (!sel || !sel.rangeCount) return false;
++  const li = _clItemOf(sel.anchorNode);
++  if (!li) {
++    // "- [ ] " typed at the start of a paragraph + space converts to a checklist item.
++    return false;
++  }
++  if (!_clOwnBox(li)) normalizeChecklists(document.getElementById('editor'));
++  const isEnter = key === 'Enter';
++  if (isEnter && mod && !e.shiftKey) {
++    _scriptStep('checklist-toggle', function() { _clToggleItem(li); });
++    return true;
++  }
++  if (isEnter && !mod && !e.shiftKey) {
++    const empty = _clText(li) === '';
++    _scriptStep('checklist-enter', function() {
++      if (empty && sel.isCollapsed) {
++        const nested = li.parentElement.parentElement && li.parentElement.parentElement.tagName === 'LI';
++        if (nested) _clOutdent(li);
++        else _clItemToParagraph(li, false);
++      } else {
++        _clSplitItem(li);
++      }
++    });
++    return true;
++  }
++  if (key === 'Backspace' && !mod && sel.isCollapsed && _clAtStart(li)) {
++    _scriptStep('checklist-backspace', function() {
++      const nested = li.parentElement.parentElement && li.parentElement.parentElement.tagName === 'LI';
++      if (_clText(li) === '') {
++        if (nested) _clOutdent(li);
++        else _clItemToParagraph(li, false);
++      } else if (nested && li === li.parentElement.firstElementChild) {
++        _clOutdent(li);
++      } else {
++        _clMergeWithPrev(li);
++      }
++    });
++    return true;
++  }
++  if (key === 'Tab' && !mod) {
++    _scriptStep('checklist-indent', function() {
++      if (e.shiftKey) _clOutdent(li); else _clIndent(li);
++    });
++    return true;
++  }
++  return false;
++}
++
++// Typing "- [ ] " or "[] " at the beginning of a paragraph turns it into an item.
++function _clAutoformatTyped() {
++  const sel = window.getSelection();
++  if (!sel.rangeCount || !sel.isCollapsed) return;
++  let n = sel.anchorNode;
++  if (!n || n.nodeType !== 3) return;
++  if (_clItemOf(n)) return;
++  const block = n.parentElement ? n.parentElement.closest('p, div, h1, h2, h3') : null;
++  const ed = document.getElementById('editor');
++  if (!block || !ed.contains(block) || block.closest('li, td')) return;
++  const pre = document.createRange();
++  pre.selectNodeContents(block);
++  pre.setEnd(n, sel.anchorOffset);
++  const before = pre.toString();
++  const m = /^\s*(?:[-*\u2022]\s*)?\[([ xX]?)\]\s$/.exec(before);
++  if (!m) return;
++  const li = _clMakeItem(m[1] && m[1] !== ' ');
++  const span = li.querySelector('span');
++  const rest = document.createRange();
++  rest.selectNodeContents(block);
++  rest.setStart(n, sel.anchorOffset);
++  span.innerHTML = '';
++  span.appendChild(rest.extractContents());
++  if (!span.childNodes.length) span.appendChild(document.createElement('br'));
++  const ul = _clMakeList();
++  ul.appendChild(li);
++  block.parentNode.insertBefore(ul, block);
++  if (!(block.textContent || '').trim()) block.remove();
++  normalizeChecklists(ed);
++  _clPlaceCaret(span, false);
++}
++
 +/* FORK:shoin-ledger BEGIN */
 +/** One tick = every checkbox with the same data-ledger-id matches. */
 +function syncSameLedgerId(source) {
@@ -28,22 +932,73 @@
  function setContent(html) {
    window._loading = true;
    const ed = document.getElementById('editor');
-@@ -1747,12 +1768,14 @@
+   ed.innerHTML = html || '<p></p>';
++  // Foreign or bot-written checklists are shown in the canonical form. This is a
++  // view normalisation only: the document stays clean until the user edits it.
++  normalizeChecklists(ed);
+   document.querySelectorAll('#editor li.task input[type=checkbox]').forEach(function(box) {
+     box.checked = box.checked || box.hasAttribute('checked');
+     syncTaskState(box);
+@@ -619,23 +1532,7 @@
+ }
+ 
+ function insertChecklist() {
+-  const sel = window.getSelection();
+-  const raw = (sel && !sel.isCollapsed) ? sel.toString() : '';
+-  const lines = raw.split(/\r?\n/).map(function(s) {
+-    return s.replace(/^\s*[•\-\*]\s*/, '');
+-  }).filter(function(s) { return s.length > 0; });
+-  function item(inner) {
+-    return '<li class="task"><input type="checkbox" contenteditable="false"><span>' + inner + '</span></li>';
+-  }
+-  let html;
+-  if (lines.length) {
+-    html = '<ul class="checklist">' + lines.map(function(l) {
+-      return item(escapeHtml(l) || '&#8203;');
+-    }).join('') + '</ul>';
+-  } else {
+-    html = '<ul class="checklist">' + item('&#8203;') + '</ul>';
+-  }
+-  execCommand('insertHTML', html);
++  _scriptStep('checklist', function() { toggleChecklist(); });
+ }
+ 
+ function insertTable(rows, cols, withHeader) {
+@@ -1747,12 +2644,15 @@
          continue;
        }
        const checked = node.checked || node.hasAttribute('checked');
-+      const ledgerId = node.getAttribute('data-ledger-id'); /* FORK:shoin-ledger */
++      const ledgerAttrs = Array.from(node.attributes).filter(function(a) { return a.name.indexOf('data-ledger-') === 0; })
++        .map(function(a) { return [a.name, a.value]; });
        while (node.attributes.length)
          node.removeAttribute(node.attributes[0].name);
        node.setAttribute('type', 'checkbox');
        node.setAttribute('contenteditable', 'false');
        if (checked)
          node.setAttribute('checked', '');
-+      if (ledgerId) node.setAttribute('data-ledger-id', ledgerId); /* FORK:shoin-ledger */
++      ledgerAttrs.forEach(function(kv) { node.setAttribute(kv[0], kv[1]); });
        continue;
      }
      const keepChecklist = node.tagName === 'UL' && node.classList.contains('checklist');
-@@ -1836,10 +1859,13 @@
+@@ -1812,10 +2712,17 @@
+     // Edits that never fired beforeinput (execCommand, dispatched events) join the
+     // open run, or open one whose "before" is the last synced page.
+     run.timer = setTimeout(_flushTypingRun, _TYPING_IDLE_MS);
++    if (itype === 'insertText') _clAutoformatTyped();
+     bumpRevision(true);
+   };
+   ed.addEventListener('input', onUserInput);
+   ed.addEventListener('keydown', function(e) {
++    if (handleChecklistKey(e)) { e.preventDefault(); return; }
++    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key || '').toLowerCase() === 'c') {
++      e.preventDefault();
++      insertChecklist();
++      return;
++    }
+     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+       const k = (e.key || '').toLowerCase();
+       if (k === 'z' && !e.shiftKey) {
+@@ -1836,10 +2743,17 @@
    const handleCheckboxToggle = function(e) {
      if (!e.target || !e.target.matches || !e.target.matches('input[type=checkbox]'))
        return;
@@ -55,10 +1010,14 @@
 -    syncTaskState(e.target);
 +    syncTaskState(box);
 +    syncSameLedgerId(box); /* FORK:shoin-ledger */
++    if (window._moveCheckedToBottom) {
++      const li = e.target.closest('li');
++      if (li && li.parentElement) _clMoveCheckedDown(li.parentElement);
++    }
      window._inBatchEdit = true;
      const afterHtml = ed.innerHTML;
      const afterSel = _captureSelectionPath(ed);
-@@ -1848,6 +1874,12 @@
+@@ -1848,6 +2762,12 @@
      window._lastSnapSel = afterSel;
      bumpRevision(true);
      window._inBatchEdit = false;
@@ -71,3 +1030,36 @@
    };
    ed.addEventListener('click', handleCheckboxToggle);
    ed.addEventListener('change', handleCheckboxToggle);
+@@ -1858,13 +2778,30 @@
+     if (!html && !text) return;
+     e.preventDefault();
+     if (!html) {
+-      execCommand('insertText', text);
+-      return;
++      const md = _clPlainTextToHtml(text);
++      if (md === null) {
++        execCommand('insertText', text);
++        return;
++      }
++      html = md;
+     }
+     const tmp = document.createElement('div');
+     tmp.innerHTML = html;
+     sanitizePasted(tmp);
++    normalizeChecklists(tmp);
++    const anchorLi = _clItemOf(window.getSelection() && window.getSelection().anchorNode);
++    if (anchorLi && tmp.children.length === 1 && tmp.firstElementChild.tagName === 'UL'
++        && tmp.firstElementChild.classList.contains('checklist') && tmp.children.length === 1) {
++      // Pasting checklist items into an item: add them as sibling items after it.
++      _scriptStep('paste', function() {
++        const list = tmp.firstElementChild;
++        const ref = anchorLi.nextSibling;
++        while (list.firstChild) anchorLi.parentNode.insertBefore(list.firstChild, ref);
++      });
++      return;
++    }
+     execCommand('insertHTML', tmp.innerHTML || text);
++    normalizeChecklists(ed);
+   });
+ })();
+ </script>

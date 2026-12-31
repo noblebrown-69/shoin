@@ -204,6 +204,7 @@ private:
     QAction *m_bulletAction = nullptr;
     QAction *m_numberAction = nullptr;
     QAction *m_checklistAction = nullptr;
+    QAction *m_moveCheckedAction = nullptr;
     QAction *m_pageBreakAction = nullptr;
     QAction *m_undoAction = nullptr;
     QAction *m_redoAction = nullptr;
